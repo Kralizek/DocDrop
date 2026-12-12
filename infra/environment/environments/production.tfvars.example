@@ -1,0 +1,15 @@
+environment       = "production"
+aws_region        = "eu-north-1"
+github_owner      = "your-github-owner"
+github_repository = "DocDrop"
+
+github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+artifacts_bucket         = "docdrop-artifacts-example"
+ecr_repository_arn       = "arn:aws:ecr:eu-north-1:123456789012:repository/docdrop/api"
+ecr_repository_url       = "123456789012.dkr.ecr.eu-north-1.amazonaws.com/docdrop/api"
+
+max_document_size_bytes    = 10485760
+api_desired_count          = 2
+scanner_credentials_source = "onepassword"
+scanner_onepassword_vault  = "your-vault-uuid"
+scanner_onepassword_item   = "your-item-uuid"

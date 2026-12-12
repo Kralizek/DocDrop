@@ -1,0 +1,16 @@
+environment       = "development"
+aws_region        = "eu-north-1"
+github_owner      = "your-github-owner"
+github_repository = "DocDrop"
+
+# From `terraform output` in infra/shared
+github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+artifacts_bucket         = "docdrop-artifacts-example"
+ecr_repository_arn       = "arn:aws:ecr:eu-north-1:123456789012:repository/docdrop/api"
+ecr_repository_url       = "123456789012.dkr.ecr.eu-north-1.amazonaws.com/docdrop/api"
+
+# Developers sign in to the shared Development user pool from the local frontend.
+local_development_origins = ["http://localhost:5280"]
+
+max_document_size_bytes    = 5242880
+scanner_credentials_source = "none"

@@ -1,0 +1,7 @@
+# Copy to environments/<env>.backend.hcl (git-ignored) and run:
+#   terraform init -backend-config=environments/<env>.backend.hcl
+bucket       = "your-terraform-state-bucket"
+key          = "docdrop/<env>.tfstate"
+region       = "eu-north-1"
+encrypt      = true
+use_lockfile = true
