@@ -138,7 +138,20 @@ data "aws_iam_policy_document" "build" {
   statement {
     sid       = "PublishArtifacts"
     actions   = ["s3:PutObject", "s3:GetObject"]
-    resources = ["${aws_s3_bucket.artifacts.arn}/*"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/processor/*", "${aws_s3_bucket.artifacts.arn}/frontend/*"]
+  }
+
+  statement {
+    sid       = "RequireNewArtifactKey"
+    effect    = "Deny"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/processor/*", "${aws_s3_bucket.artifacts.arn}/frontend/*"]
+
+    condition {
+      test     = "StringNotEquals"
+      variable = "s3:if-none-match"
+      values   = ["*"]
+    }
   }
 
   statement {

@@ -8,9 +8,10 @@ set -euo pipefail
 
 environment="${1:?usage: rotate-signing-key.sh <environment> [aws options]}"
 shift
-secret_id="docdrop/${environment}/api/share-link-signing-keys"
+secret_id="${DOCDROP_APPLICATION:-docdrop}/${environment}/api/share-link-signing-keys"
 
-current=$(aws secretsmanager get-secret-value --secret-id "$secret_id" --query SecretString --output text "$@" | jq -r '.Current')
+current=$(aws secretsmanager get-secret-value --secret-id "$secret_id" --query SecretString --output text "$@" \
+  | jq -er '.Current | select(type == "string" and length > 0)')
 new=$(openssl rand -base64 32)
 
 jq -n --arg current "$new" --arg previous "$current" '{Current: $current, Previous: $previous}' \

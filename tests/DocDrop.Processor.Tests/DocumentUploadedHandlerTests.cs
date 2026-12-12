@@ -42,10 +42,8 @@ public class DocumentUploadedHandlerTests
 
     private void GivenObject(byte[] content)
     {
-        A.CallTo(() => s3.GetObjectMetadataAsync(Bucket, A<string>._, A<CancellationToken>._))
-            .Returns(new GetObjectMetadataResponse { ContentLength = content.Length });
         A.CallTo(() => s3.GetObjectAsync(Bucket, A<string>._, A<CancellationToken>._))
-            .ReturnsLazily(() => new GetObjectResponse { ResponseStream = new MemoryStream(content) });
+            .ReturnsLazily(() => new GetObjectResponse { ContentLength = content.Length, ResponseStream = new MemoryStream(content) });
     }
 
     private DocumentUploadedHandler CreateHandler(long maxSize = 1024, ScannerOptions? scanner = null) => new(
@@ -76,15 +74,21 @@ public class DocumentUploadedHandlerTests
         });
     }
 
-    [Test]
-    public async Task Rejects_documents_over_the_configured_limit()
+    [TestCase(0)]
+    [TestCase(2048)]
+    public async Task Rejects_out_of_range_objects_without_buffering_their_bodies(int size)
     {
-        GivenObject(new byte[2048]);
+        using var response = new GetObjectResponse { ContentLength = size, ResponseStream = Stream.Null };
+        A.CallTo(() => s3.GetObjectAsync(Bucket, Key, A<CancellationToken>._)).Returns(response);
 
         await CreateHandler(maxSize: 1024).HandleAsync(Created(Key), null!, CancellationToken.None);
 
-        Assert.That(updates[^1].Status, Is.EqualTo(DocumentStatus.Rejected));
-        A.CallTo(() => s3.GetObjectAsync(A<string>._, A<string>._, A<CancellationToken>._)).MustNotHaveHappened();
+        Assert.Multiple(() =>
+        {
+            Assert.That(updates[^1].Status, Is.EqualTo(DocumentStatus.Rejected));
+            Assert.That(updates[^1].SizeBytes, Is.EqualTo(size));
+            Assert.That(updates[^1].Sha256, Is.Null);
+        });
     }
 
     [Test]
@@ -110,7 +114,7 @@ public class DocumentUploadedHandlerTests
 
         await CreateHandler().HandleAsync(Created(Key), null!, CancellationToken.None);
 
-        A.CallTo(() => s3.GetObjectMetadataAsync(A<string>._, A<string>._, A<CancellationToken>._)).MustNotHaveHappened();
+        A.CallTo(() => s3.GetObjectAsync(A<string>._, A<string>._, A<CancellationToken>._)).MustNotHaveHappened();
     }
 
     [Test]

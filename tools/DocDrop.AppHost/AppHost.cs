@@ -53,9 +53,11 @@ else
 
 // 2. Local substitutes. Isolated state: PostgreSQL, the upload bucket and the queue (data).
 //    See README: "Shared versus isolated state".
-var postgres = builder.AddPostgres("postgres")
-    .WithDataVolume("docdrop-postgres")
-    .WithLifetime(ContainerLifetime.Persistent);
+var postgres = builder.AddPostgres("postgres");
+if (options.GetValue("Postgres:PersistData", true))
+{
+    postgres.WithDataVolume("docdrop-postgres").WithLifetime(ContainerLifetime.Persistent);
+}
 
 var database = postgres.AddDatabase("Documents", "docdrop");
 
@@ -87,6 +89,7 @@ void UseLocalAws(EnvironmentCallbackContext context)
 
 // 3. The API: the same configuration contract as on ECS, delivered as environment variables instead of SSM.
 var api = builder.AddDotnetProject("api", "../../src/DocDrop.Api/DocDrop.Api.csproj")
+    .WithHttpHealthCheck("/api/health")
     .WithReference(database)
     .WaitFor(database)
     .WaitFor(floci)
@@ -107,14 +110,13 @@ var api = builder.AddDotnetProject("api", "../../src/DocDrop.Api/DocDrop.Api.csp
     .WithEnvironment("Storage__ForcePathStyle", "true")
     .WithEnvironment("Database__ApplySchemaOnStartup", "true")
     .WithEnvironment("ShareLinks__Enabled", "true")
-    .WithEnvironment("ShareLinks__SigningKeys__Current", Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)))
-    .WithPersonalOverrides(builder.Configuration);
+    .WithEnvironment("ShareLinks__SigningKeys__Current", Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
 
 api.WithEnvironment(context =>
 {
     context.EnvironmentVariables["ShareLinks__PublicBaseUrl"] = api.GetEndpoint("http");
     context.EnvironmentVariables["Cors__AllowedOrigins__0"] = frontendOrigin;
-});
+}).WithPersonalOverrides(builder.Configuration);
 
 // 4. The processor runs in the Aspire Lambda emulator, fed by an SQS poller pointed at Floci.
 var processor = builder.AddAWSLambdaFunction<Projects.DocDrop_Processor>(
@@ -146,6 +148,7 @@ builder.CreateResourceBuilder(poller)
 
 // 5. The frontend: the AppHost materializes the same public contract the deployment pipeline writes.
 var frontend = builder.AddDotnetProject("frontend", FrontendProject)
+    .WithHttpHealthCheck("/appsettings.json")
     .WithReference(api)
     .WaitFor(api);
 

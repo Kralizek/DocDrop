@@ -49,6 +49,11 @@ variable "max_document_size_bytes" {
   description = "Upload limit. One decision, published to the browser, the API and the processor outlets."
   type        = number
   default     = 10485760
+
+  validation {
+    condition     = var.max_document_size_bytes >= 1 && floor(var.max_document_size_bytes) == var.max_document_size_bytes
+    error_message = "The upload limit must be a positive integer number of bytes."
+  }
 }
 
 variable "share_links_enabled" {
@@ -89,6 +94,11 @@ variable "local_development_origins" {
 variable "api_desired_count" {
   type    = number
   default = 1
+
+  validation {
+    condition     = var.api_desired_count >= 1 && floor(var.api_desired_count) == var.api_desired_count
+    error_message = "The API desired count must be a positive integer."
+  }
 }
 
 variable "database_instance_class" {

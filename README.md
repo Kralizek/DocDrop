@@ -102,14 +102,16 @@ flowchart TB
 
 | Consumer | Outlet | Delivery |
 | --- | --- | --- |
-| ECS API | `module "api_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | Individual hierarchical SSM parameters, read once at startup. Three bootstrap environment variables on the task decide whether to read them and from where. The database connection string is injected by ECS from Secrets Manager. |
+| ECS API | `module "api_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | Individual hierarchical SSM parameters, read once at startup. Bootstrap variables select the application, the infrastructure environment and whether to read SSM. ECS injects the database connection string from Secrets Manager. |
 | Lambda processor | `processor_environment` in [`processor.tf`](infra/environment/processor.tf) | Plain environment variables, so a cold start makes no SSM call. Secrets are loaded by ARN with the [known-secret provider](https://github.com/Kralizek/AWSSecretsManagerConfigurationExtensions). |
 | Browser | `frontend_settings` in [`outlets.tf`](infra/environment/outlets.tf) | Published as the `FRONTEND_APPSETTINGS` GitHub environment variable and written to `appsettings.json` at deployment. Public identifiers only. |
 | AppHost (F5) | `module "apphost_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | SSM, read by the AppHost after AWS SSO. Shared state only: identity settings and the upload limit. |
 | Build agents | `build_variables` in [`infra/shared`](infra/shared/main.tf) and `deployment_variables` in [`deployment.tf`](infra/environment/deployment.tf) | Repository and environment variables in GitHub Actions, plus a scoped OIDC role per consumer. |
 
 Some values appear in several outlets on purpose. The upload limit is one Terraform variable, published
-to the browser (for feedback), the API (to enforce it at upload) and the processor (to enforce it again).
+to the browser (feedback before upload), the API (validation of the declared size before issuing a URL)
+and the processor (validation of the actual S3 object size before buffering). The AppHost gets the same
+decision from its own SSM outlet and injects it into all three local consumers.
 Copying a value into several outlets doesn't create several sources of truth. The keys Terraform publishes
 match the keys each consumer binds, which is a deliberate coupling. [Contract tests](tests/DocDrop.Infrastructure.Tests/OutletContractTests.cs)
 fail when the two drift apart.
@@ -121,13 +123,12 @@ The API composes its configuration in this order, lowest precedence first
 
 1. Code defaults (`AddObjectAsFallback`).
 2. Host defaults (environment variables, command line, user secrets in Development).
-3. The SSM outlet, if `ParameterStore:Enabled` is true. The path is
-   `/docdrop/{InfrastructureEnvironment}/api/`, and `InfrastructureEnvironment` falls back to the execution
-   environment name.
-4. The signing-key secret, if the outlet provided `ShareLinks:SigningKeySecretId`. This is the only provider
-   that refreshes.
-5. Environment variables and the command line again. Custom providers come after the host defaults, so
-   re-adding these restores the usual "environment variables win" behavior.
+3. The SSM outlet, if `ParameterStore:Enabled` is true. The path is `/{Application}/{InfrastructureEnvironment}/api/`.
+   The application defaults to `docdrop`, and the infrastructure environment falls back to the execution environment.
+4. Environment variables and command-line arguments, so they can override the outlet, including its secret
+   identifier, feature flag and refresh interval.
+5. The known signing-key secret, if share links are enabled and an identifier is configured. This is the only
+   provider that refreshes. Environment variables and command-line arguments are reapplied above it.
 
 The processor follows the same model with a different delivery
 ([`ProcessorConfiguration.cs`](src/DocDrop.Processor/Configuration/ProcessorConfiguration.cs)).
@@ -137,8 +138,9 @@ Two rules apply throughout:
 - Behavior is driven by explicit settings, never by `IsDevelopment()` / `IsProduction()`. Examples are
   `ParameterStore:Enabled`, `Database:ApplySchemaOnStartup` and `ShareLinks:Enabled`.
 - Validation follows the lifecycle of the functionality. Essential settings are validated at startup:
-  `ValidateOnStart` in the API, and the constructor in the Lambda. Optional capabilities (share links, the
-  scanner) are validated when they are used.
+  `ValidateOnStart` and database connection-string initialization in the API, and the constructor in the
+  Lambda. Share links and scanner options are checked on use. A configured, enabled secret provider still
+  retrieves its secret during startup; access or connectivity errors are not deferred.
 
 Configuration is stable for the lifetime of a process. Changes take effect on restart or redeployment.
 The signing key is the only value that refreshes, because it is rotated independently of deployments.
@@ -162,8 +164,8 @@ infra/
   shared/               Account-wide: GitHub OIDC, build role, ECR, artifacts bucket
   environment/          One provisioned environment (development, production, ...)
 .github/workflows/      CI (build once, publish artifacts) and Deploy (promote / redeploy)
-scripts/                Signing-key rotation
-docs/                   Index of configuration examples
+scripts/                Browser test runner, SSM reproduction, signing-key rotation
+docs/                   Configuration examples and SSM reproduction instructions
 ```
 
 The .NET build uses central package management ([`Directory.Packages.props`](Directory.Packages.props)) and
@@ -178,7 +180,8 @@ To build and test:
 
 To run locally (F5), you also need:
 
-- Docker (for PostgreSQL and [Floci](https://github.com/floci-io/floci), a free, open-source AWS emulator used for S3 and SQS)
+- Docker (for PostgreSQL and [Floci](https://github.com/floci-io/floci), an AWS emulator for S3, SQS and local Cognito)
+- `dotnet tool install --global Amazon.Lambda.TestTool --version 0.14.1` for the local Lambda emulator
 - AWS CLI v2 with an AWS SSO (IAM Identity Center) profile named `docdrop-development`, created with
   `aws configure sso`. The profile needs read access to `/docdrop/development/apphost/*`. Terraform creates
   that policy (`apphost_outlet_read_policy_arn`) for you to attach to the developers' permission set.
@@ -229,6 +232,9 @@ through `local_development_origins`.
 | Needs | AWS SSO profile, provisioned `development` environment | Docker only |
 | Data (PostgreSQL, bucket, queue, signing key) | Local | Local |
 
+PostgreSQL persists across normal F5 runs in a local Docker volume; Floci and the signing key are recreated
+on a fresh AppHost start. `DocDrop:Postgres:PersistData=false` opts out of PostgreSQL persistence.
+
 In the default mode, sharing identities saves every developer from running an identity provider. Keeping data
 isolated means local uploads never reach the cloud processor, and the cloud processor never writes to a local
 database. Shared configuration is not the same thing as shared state. An identity that exists in Cognito has
@@ -271,23 +277,35 @@ Two local-only adjustments, both explicit settings:
 dotnet test DocDrop.slnx
 ```
 
-Tests need no AWS credentials, no shared cloud resources, no Docker and no Aspire. They replace the
-cloud-backed providers and services with test doubles.
+The non-browser tests need no AWS credentials, shared cloud resources, Docker or running AppHost. They
+replace cloud-backed providers and services with test doubles. The browser test is skipped unless given a
+local frontend URL.
 
 ### Browser tests
 
-[`tests/DocDrop.EndToEnd.Tests`](tests/DocDrop.EndToEnd.Tests) drives a running AppHost in local identity
-mode with Playwright. It signs in through the managed login page, uploads a file, waits for `Processed`,
-creates a share link and resolves it anonymously, then signs out. It is skipped unless
-`DOCDROP_E2E_FRONTEND` is set.
+[`scripts/test-browser.ps1`](scripts/test-browser.ps1) runs the Playwright scenario from a checkout with
+Docker, PowerShell 7, Aspire CLI and the Lambda Test Tool. It starts an isolated AppHost in local identity
+mode with disposable PostgreSQL, waits for the healthy frontend (which depends on the healthy API),
+and stops its own AppHost in `finally`. The test checks sign-in, the configured browser upload limit,
+direct upload, `Processed` and the expected SHA-256, anonymous share resolution, and hosted sign-out.
 
 ```bash
-dotnet run --project tools/DocDrop.AppHost -- --DocDrop:Identity:Mode=Local     # terminal 1
-pwsh tests/DocDrop.EndToEnd.Tests/bin/Debug/net10.0/playwright.ps1 install chromium   # once, after a build
-DOCDROP_E2E_FRONTEND=http://localhost:5280 dotnet test tests/DocDrop.EndToEnd.Tests   # terminal 2
+dotnet tool install --global Aspire.Cli --version 17.0.1  # if not installed
+dotnet build DocDrop.slnx -c Release
+pwsh tests/DocDrop.EndToEnd.Tests/bin/Release/net10.0/playwright.ps1 install chromium
+pwsh -NoProfile -File scripts/test-browser.ps1 -NoBuild
 ```
 
-Screenshots of each step are saved under the test output's `screenshots/` folder.
+Use `install --with-deps chromium` on a Linux runner that lacks Chromium's system libraries. Results are
+under `TestResults/browser/`, including the TRX, browser log and five screenshots. CI runs the same script
+without AWS credentials and attaches its results. For a running local-mode AppHost, use
+`DOCDROP_E2E_FRONTEND=http://localhost:5280 dotnet test tests/DocDrop.EndToEnd.Tests`.
+
+The runner uses the CLI instead of Aspire Testing. The in-process harness randomized ports that Floci and
+Cognito callbacks require to match; fixing the ports exposed a separate stall where the coordinated
+`.NET` build succeeded but the API and frontend never observed the build resource's completion. The CLI
+launches the same model and supplies resource health checks and PID-scoped teardown. The trade-off is a
+CLI prerequisite and exclusive use of the local test ports (`4566`, `5280`, `5281`, `15280`, `19280`, `20280`).
 
 ### Browser sign-in with Cognito
 
@@ -319,7 +337,9 @@ terraform init -backend-config=environments/development.backend.hcl
 terraform apply -var-file=environments/development.tfvars
 ```
 
-With `scanner_credentials_source = "onepassword"`, also export `OP_SERVICE_ACCOUNT_TOKEN`. With the default
+Use the same AWS account and Region for the shared stack and the environments: Lambda expects its
+deployment package in an S3 bucket in the function's Region. With `scanner_credentials_source = "onepassword"`,
+also export `OP_SERVICE_ACCOUNT_TOKEN`. With the default
 `"none"`, the scanner stays disabled and 1Password isn't involved.
 
 An apply publishes every outlet:
@@ -329,8 +349,12 @@ An apply publishes every outlet:
 - the GitHub environment (`development`, `production`, ...) with its deployment variables and the
   `FRONTEND_APPSETTINGS` browser contract
 
-Publish additive settings before the code that needs them is deployed. Publication across outlets is not
-atomic.
+Publish additive settings before the code that needs them is deployed. Do not run Deploy concurrently
+with a Terraform apply: publication across outlets is not atomic.
+
+The Cognito pool is admin-created-user only. Create a user in the target pool before trying hosted sign-in.
+For users of the shared Development pool, attach the AppHost outlet read policy to their SSO permission
+set as described in [Prerequisites](#prerequisites).
 
 ## Deployment
 
@@ -345,22 +369,31 @@ flowchart LR
 
 - **Build once.** [`ci.yml`](.github/workflows/ci.yml) builds and tests every change. On `main` it also
   publishes three environment-agnostic artifacts, addressed by commit SHA: the API image (immutable ECR
-  tags), the processor package and the frontend bundle. The frontend bundle ships with an empty
-  `appsettings.json` placeholder.
+  tags), the processor package and the frontend bundle. The build role must write the S3 package keys
+  with `If-None-Match: *`; reruns retain the original archives. CI packages the frontend from a clean
+  checkout and verifies that `appsettings.json` is an empty placeholder and local discovery data is absent.
 - **Deploy by version.** [`deploy.yml`](.github/workflows/deploy.yml) takes an environment and a commit SHA.
   It first validates its inputs and the environment's variables, then checks that the artifacts exist.
   Then it deploys:
-  - **API**: starts from the task definition Terraform published (`API_TASK_DEFINITION_ARN`), swaps only the
-    image, registers a revision and updates the service.
-  - **Processor**: uploads the package, publishes a version and moves the `live` alias that the SQS event
-    source invokes. Terraform owns the function configuration; CI owns the code.
-  - **Frontend**: unpacks the bundle and writes `appsettings.json` from `FRONTEND_APPSETTINGS`. It drops
-    precompressed copies (S3 doesn't negotiate encodings), uploads `_framework/*` as immutable and everything
-    else as `no-cache`, then invalidates `index.html` and `appsettings.json`.
+  - **API**: starts from the Terraform-published task definition, replaces its image, and applies the
+    new revision and `API_DESIRED_COUNT`. The provisioned service starts at zero tasks; deploy waits for
+    stability and fails if the service rolled back to a different revision.
+  - **Processor**: stages the stored package on `$LATEST` and publishes against the returned code hash
+    and revision. The `live` alias moves to the active numbered version the SQS mapping invokes. Terraform
+    owns the function configuration; CI owns the code and active version. An existing numbered
+    version with matching code and configuration hashes is reused.
+  - **Frontend**: unpacks the bundle and writes `appsettings.json` from the validated public contract. It
+    discards precompressed files, retains old fingerprinted framework assets for open pages, and publishes
+    mutable assets with `no-cache` (the HTML shell last). It waits for the CloudFront invalidation.
 - **Promote** by running Deploy with another environment and the same SHA.
 - **Redeploy after an infrastructure-only change** by running Deploy with the currently deployed SHA. ECS
-  picks up the new task definition template, Lambda publishes a version that includes the new
-  configuration, and the frontend gets the new public settings, all from the existing artifacts.
+  picks up the new task definition template, Lambda publishes when its configuration changed, and
+  the frontend gets the new public settings, all from the existing artifacts.
+
+To rotate the signing key independently, an operator with access to that secret can use
+[`scripts/rotate-signing-key.sh`](scripts/rotate-signing-key.sh) with the environment name and usual AWS CLI
+options. Set `DOCDROP_APPLICATION` if Terraform uses a non-default application name. The script preserves
+one previous key; leave time for the maximum link lifetime and provider refresh lag between rotations.
 
 ## Security
 
@@ -370,8 +403,8 @@ flowchart LR
 - **Ownership comes from the token.** The owner is the Cognito `sub` of an access token issued to the
   expected app client. Another user's document returns 404. The processor checks that the owner in the
   object key matches the stored document.
-- **Browser configuration is public.** It contains identifiers and URLs only. Deployment rejects a contract
-  that looks like it contains a secret. A public identifier doesn't grant access to anything: the API
+- **Browser configuration is public.** It contains identifiers, URLs and the document size limit. Deployment
+  rejects fields outside the public contract. A public identifier doesn't grant access to anything: the API
   authorizes every request.
 - **Scoped identities.** Each consumer reads only its own outlet: the API task role is limited to
   `/docdrop/{env}/api/*`, and developers to `/docdrop/{env}/apphost/*`. The processor reads only the
@@ -393,15 +426,14 @@ Local runs and CI checks validated the following. Nothing has been deployed to A
 | Area | How it was validated |
 | --- | --- |
 | .NET build | `dotnet build DocDrop.slnx -c Release`: no warnings (warnings are errors) |
-| Unit and integration tests | `dotnet test DocDrop.slnx`: 76 tests covering configuration precedence, infrastructure environment selection, authorization and ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts, IAM scoping and committed credentials |
+| Unit and integration tests | `dotnet test DocDrop.slnx -c Release --no-build --filter 'TestCategory!=EndToEnd'`: configuration precedence, infrastructure environment selection, ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts, IAM scoping and committed credentials |
 | Terraform | `terraform fmt -check -recursive` and `terraform validate` for `infra/shared` and `infra/environment` (provider schemas checked, no plan or apply) |
 | Workflows | `actionlint` |
-| Local loop | AppHost run with offline shared settings. An object uploaded to Floci S3 produced an `ObjectCreated` notification in Floci SQS. The Aspire SQS poller invoked the processor in the Lambda emulator, and PostgreSQL recorded `Processed` with the expected SHA-256. Also checked: bucket CORS for the local origin, frontend `appsettings.json` materialization, anonymous API requests rejected. |
-| Browser flow | Playwright against the AppHost in local identity mode (Floci S3, SQS and Cognito). Covers sign-in through managed login, an upload that reaches `Processed` with the expected SHA-256, a share link resolved anonymously, and sign-out through the hosted logout. |
+| Browser flow | `pwsh -NoProfile -File scripts/test-browser.ps1 -NoBuild`: Playwright against Floci S3, SQS and Cognito, Aspire's Lambda emulator and PostgreSQL. See [Browser tests](#browser-tests) for the exercised flow. |
+| SSM provider | [Floci reproduction](docs/floci-ssm.md): with the same path, endpoint and credentials, a mismatched signing region returns an empty result. The unchanged official provider reads the expected value with the explicit signing region. |
 | Packaging | API container image built with `PublishContainer`. With complete configuration it starts and serves `/api/health`; with a missing essential setting it fails at startup. The processor publishes as a `linux-x64` framework-dependent package. |
 
-Not validated: provisioning and deployment to AWS, SSM retrieval with a real SSO session (Floci's SSM
-returned no parameters to the .NET SDK, so the outlet loader is covered by unit tests only), sign-in against a
+Not validated: provisioning and deployment to AWS, SSM retrieval with a real SSO session, sign-in against a
 real Cognito user pool, the CloudFront VPC origin, ECS secret injection, Lambda version and alias behavior, and the
 1Password provider with a real account. The code and configuration for these follow the AWS and provider
 documentation, but treat them as untested until you apply them in your own account. There are no performance
@@ -419,10 +451,10 @@ claims.
 - Changing a value across several outlets is not atomic.
 - The database schema is created at startup (`Database:ApplySchemaOnStartup`). There are no migrations.
 - Local Lambda emulation (`Aspire.Hosting.AWS`) is marked preview.
-- Browser tests need an AppHost that is already running. Starting it from the test with Aspire's testing
-  harness stalled before the API and frontend started, and that wasn't investigated further.
-- Floci resources run in `us-east-1` locally. Clients that use endpoint overrides would otherwise sign for a
-  region the emulator didn't create resources in.
+- The deployment is not atomic across components. Fingerprinted frontend assets are retained and may require
+  manual pruning once old app shells are no longer in use.
+- Floci resources run in `us-east-1` locally. An endpoint override alone does not guarantee that an AWS SDK
+  request signs for the Region the emulator uses.
 
 ## License
 

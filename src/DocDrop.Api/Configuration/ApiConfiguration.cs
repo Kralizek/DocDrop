@@ -6,7 +6,8 @@ public static class ApiConfiguration
 {
     /// <summary>
     /// Composes the API configuration:
-    /// code defaults (lowest) → host defaults → SSM outlet → signing keys → environment variables → command line (highest).
+    /// code defaults (lowest) → host defaults → SSM outlet → environment variables and command line
+    /// → signing keys → environment variables and command line again (highest).
     /// </summary>
     public static IHostApplicationBuilder AddApiConfiguration(this IHostApplicationBuilder builder, string[] args) =>
         builder.AddApiConfiguration(args, ConfigurationProviders.Aws);
@@ -31,18 +32,21 @@ public static class ApiConfiguration
             providers.AddParameterStore(configuration, bootstrap.GetPath(infrastructureEnvironment));
         }
 
-        // 3. A known secret whose identifier was delivered by ordinary configuration (the outlet above).
-        //    Only this provider refreshes, because the key is rotated independently of deployments.
-        if (configuration["ShareLinks:SigningKeySecretId"] is { Length: > 0 } signingKeySecretId)
+        // Resolve overrides before using ordinary settings to select or configure the secret provider.
+        configuration.AddEnvironmentVariables();
+        configuration.AddCommandLine(args);
+
+        // Only the independently rotated signing key refreshes. Disabled share links need no secret.
+        if (configuration.GetValue<bool>("ShareLinks:Enabled") &&
+            configuration["ShareLinks:SigningKeySecretId"] is { Length: > 0 } signingKeySecretId)
         {
             var refreshInterval = configuration.GetValue<TimeSpan?>("ShareLinks:SigningKeyRefreshInterval");
             providers.AddSigningKeys(configuration, signingKeySecretId, refreshInterval);
-        }
 
-        // 4. Custom providers were appended after the host defaults, so they would win over environment
-        //    variables. Re-adding environment variables and the command line restores the expected precedence.
-        configuration.AddEnvironmentVariables();
-        configuration.AddCommandLine(args);
+            // The last provider wins; keep explicit overrides above secret values too.
+            configuration.AddEnvironmentVariables();
+            configuration.AddCommandLine(args);
+        }
 
         return builder;
     }

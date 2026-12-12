@@ -113,6 +113,8 @@ resource "aws_lambda_function" "processor" {
   timeout       = 30
   architectures = ["x86_64"]
 
+  depends_on = [aws_iam_role_policy_attachment.processor_vpc, aws_iam_role_policy.processor]
+
   filename = data.archive_file.processor_placeholder.output_path
 
   environment {

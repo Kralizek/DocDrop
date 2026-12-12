@@ -113,6 +113,7 @@ resource "aws_ecs_task_definition" "api" {
     environment = [
       { name = "ASPNETCORE_HTTP_PORTS", value = "8080" },
       { name = "ParameterStore__Enabled", value = "true" },
+      { name = "ParameterStore__Application", value = var.application },
       { name = "InfrastructureEnvironment", value = var.environment },
     ]
 
@@ -226,7 +227,7 @@ resource "aws_ecs_service" "api" {
   name            = "api"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.api.arn
-  desired_count   = var.api_desired_count
+  desired_count   = 0 # no task can run the placeholder image before the first deployment
   launch_type     = "FARGATE"
 
   network_configuration {
@@ -247,8 +248,8 @@ resource "aws_ecs_service" "api" {
   }
 
   lifecycle {
-    # CI owns which revision runs (template + image). Terraform owns the template.
-    ignore_changes = [task_definition]
+    # CI applies the published task template and desired count together with the artifact.
+    ignore_changes = [task_definition, desired_count]
   }
 
   depends_on = [aws_lb_listener.api]

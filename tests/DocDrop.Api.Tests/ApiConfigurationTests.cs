@@ -68,9 +68,10 @@ public class ApiConfigurationTests
     {
         var providers = new RecordingProviders();
 
-        Compose(providers, "Production", "--ParameterStore:Enabled=true", "--InfrastructureEnvironment=Staging");
+        Compose(providers, "Production", "--ParameterStore:Enabled=true", "--InfrastructureEnvironment=Staging",
+            "--ParameterStore:Application=sample");
 
-        Assert.That(providers.ParameterStorePath, Is.EqualTo("/docdrop/staging/api/"));
+        Assert.That(providers.ParameterStorePath, Is.EqualTo("/sample/staging/api/"));
     }
 
     [Test]
@@ -128,6 +129,7 @@ public class ApiConfigurationTests
     public void Signing_key_secret_identifier_is_delivered_by_the_outlet()
     {
         var providers = new RecordingProviders();
+        providers.ParameterStoreValues["ShareLinks:Enabled"] = "true";
         providers.ParameterStoreValues["ShareLinks:SigningKeySecretId"] = "arn:aws:secretsmanager:eu-north-1:123456789012:secret:docdrop/production/api/share-link-signing-keys";
         providers.SecretValues["ShareLinks:SigningKeys:Current"] = "key";
 
@@ -146,7 +148,39 @@ public class ApiConfigurationTests
     {
         var providers = new RecordingProviders();
 
-        Compose(providers, "Production", "--ParameterStore:Enabled=true");
+        Compose(providers, "Production", "--ParameterStore:Enabled=true", "--ShareLinks:Enabled=true");
+
+        Assert.That(providers.SigningKeySecretId, Is.Null);
+    }
+
+    [Test]
+    public void Secret_provider_uses_the_effective_settings_and_preserves_explicit_key_overrides()
+    {
+        var providers = new RecordingProviders();
+        providers.ParameterStoreValues["ShareLinks:Enabled"] = "true";
+        providers.ParameterStoreValues["ShareLinks:SigningKeySecretId"] = "from-outlet";
+        providers.SecretValues["ShareLinks:SigningKeys:Current"] = "from-secret";
+
+        var configuration = Compose(providers, "Production", "--ParameterStore:Enabled=true",
+            "--ShareLinks:SigningKeySecretId=override-id", "--ShareLinks:SigningKeyRefreshInterval=00:01:00",
+            "--ShareLinks:SigningKeys:Current=override-key");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(providers.SigningKeySecretId, Is.EqualTo("override-id"));
+            Assert.That(providers.SigningKeyRefresh, Is.EqualTo(TimeSpan.FromMinutes(1)));
+            Assert.That(configuration["ShareLinks:SigningKeys:Current"], Is.EqualTo("override-key"));
+        });
+    }
+
+    [Test]
+    public void Disabled_share_links_do_not_fetch_a_published_secret()
+    {
+        var providers = new RecordingProviders();
+        providers.ParameterStoreValues["ShareLinks:Enabled"] = "true";
+        providers.ParameterStoreValues["ShareLinks:SigningKeySecretId"] = "from-outlet";
+
+        Compose(providers, "Production", "--ParameterStore:Enabled=true", "--ShareLinks:Enabled=false");
 
         Assert.That(providers.SigningKeySecretId, Is.Null);
     }

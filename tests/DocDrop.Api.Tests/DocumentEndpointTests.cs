@@ -178,4 +178,12 @@ public class DocumentEndpointTests
 
         Assert.That(() => factory.CreateClient(), Throws.InstanceOf<Microsoft.Extensions.Options.OptionsValidationException>());
     }
+
+    [Test]
+    public async Task Missing_database_connection_string_fails_at_startup_even_without_schema_creation()
+    {
+        await using var factory = new ApiFactory(new() { ["ConnectionStrings:Documents"] = null });
+
+        Assert.That(() => factory.CreateClient(), Throws.InvalidOperationException.With.Message.Contains("connection string is not configured"));
+    }
 }

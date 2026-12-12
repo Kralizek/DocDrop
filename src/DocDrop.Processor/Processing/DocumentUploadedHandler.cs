@@ -47,18 +47,18 @@ public sealed class DocumentUploadedHandler(
             return;
         }
 
-        var metadata = await s3.GetObjectMetadataAsync(item.Object.Bucket, item.Object.Key, cancellationToken);
+        using var response = await s3.GetObjectAsync(item.Object.Bucket, item.Object.Key, cancellationToken);
         var maxSize = processing.Value.MaxDocumentSizeBytes;
 
-        if (metadata.ContentLength > maxSize)
+        // Check the response being read, not a separate HEAD that might describe an earlier upload.
+        if (response.ContentLength <= 0 || response.ContentLength > maxSize)
         {
             await store.UpdateStatusAsync(
-                new(documentId, ownerId, DocumentStatus.Rejected, SizeBytes: metadata.ContentLength, StatusReason: $"The document exceeds {maxSize} bytes."),
+                new(documentId, ownerId, DocumentStatus.Rejected, SizeBytes: response.ContentLength, StatusReason: $"Documents must be between 1 and {maxSize} bytes."),
                 cancellationToken);
             return;
         }
 
-        using var response = await s3.GetObjectAsync(item.Object.Bucket, item.Object.Key, cancellationToken);
         using var buffer = new MemoryStream();
         await response.ResponseStream.CopyToAsync(buffer, cancellationToken);
         var content = buffer.GetBuffer().AsMemory(0, (int)buffer.Length);

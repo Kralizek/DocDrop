@@ -80,6 +80,7 @@ data "aws_iam_policy_document" "deploy" {
     actions = [
       "lambda:GetFunction",
       "lambda:GetFunctionConfiguration",
+      "lambda:ListVersionsByFunction",
       "lambda:UpdateFunctionCode",
       "lambda:PublishVersion",
       "lambda:GetAlias",
@@ -102,7 +103,7 @@ data "aws_iam_policy_document" "deploy" {
 
   statement {
     sid       = "InvalidateFrontend"
-    actions   = ["cloudfront:CreateInvalidation"]
+    actions   = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"]
     resources = [aws_cloudfront_distribution.app.arn]
   }
 }
@@ -118,6 +119,7 @@ locals {
     DEPLOY_ROLE_ARN            = aws_iam_role.deploy.arn
     ECS_CLUSTER                = aws_ecs_cluster.main.name
     ECS_SERVICE                = aws_ecs_service.api.name
+    API_DESIRED_COUNT          = tostring(var.api_desired_count)
     API_TASK_DEFINITION_ARN    = aws_ecs_task_definition.api.arn
     PROCESSOR_FUNCTION_NAME    = aws_lambda_function.processor.function_name
     PROCESSOR_ALIAS            = aws_lambda_alias.processor_live.name

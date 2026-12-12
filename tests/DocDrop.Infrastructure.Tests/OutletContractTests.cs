@@ -111,4 +111,19 @@ public class OutletContractTests
             Assert.That(frontend, Does.Not.Contain("client_secret"));
         });
     }
+
+    [Test]
+    public void Deploy_workflow_uses_the_published_environment_and_shared_artifact_contracts()
+    {
+        var deployment = Repository.Read("infra", "environment", "deployment.tf");
+        var published = Repository.MapKeys(Repository.Block(deployment, "deployment_variables = {"));
+        var shared = Repository.Read("infra", "shared", "main.tf");
+        var artifactVariables = Repository.MapKeys(Repository.Block(shared, "build_variables = {")).Where(key => key != "BUILD_ROLE_ARN");
+        var workflow = Repository.Read(".github", "workflows", "deploy.yml");
+        var consumed = System.Text.RegularExpressions.Regex.Matches(workflow, @"\bvars\.(?<key>[A-Z_]+)")
+            .Select(match => match.Groups["key"].Value)
+            .Distinct();
+
+        Assert.That(consumed, Is.EquivalentTo(published.Concat(artifactVariables)));
+    }
 }

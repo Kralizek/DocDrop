@@ -21,9 +21,14 @@ builder.Services.AddOptions<CorsOptions>().BindConfiguration(CorsOptions.Section
 builder.Services.AddOptions<ShareLinkOptions>().BindConfiguration(ShareLinkOptions.SectionName);
 
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
-    builder.Configuration.GetConnectionString("Documents")
-    ?? throw new InvalidOperationException("The 'Documents' connection string is not configured.")));
+builder.Services.AddSingleton(_ =>
+{
+    var connectionString = builder.Configuration.GetConnectionString("Documents");
+    if (string.IsNullOrWhiteSpace(connectionString))
+        throw new InvalidOperationException("The 'Documents' connection string is not configured.");
+
+    return NpgsqlDataSource.Create(connectionString);
+});
 builder.Services.AddSingleton<PostgresDocumentStore>();
 builder.Services.AddSingleton<IDocumentStore>(sp => sp.GetRequiredService<PostgresDocumentStore>());
 
@@ -34,6 +39,9 @@ builder.Services.AddProblemDetails();
 builder.Services.AddCors();
 
 var app = builder.Build();
+
+// Validate the connection string even when the API is not responsible for creating the schema.
+_ = app.Services.GetRequiredService<NpgsqlDataSource>();
 
 if (app.Configuration.GetValue<bool>("Database:ApplySchemaOnStartup"))
 {

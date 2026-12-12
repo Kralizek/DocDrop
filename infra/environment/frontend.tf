@@ -29,6 +29,8 @@ resource "aws_cloudfront_origin_access_control" "frontend" {
 }
 
 resource "aws_cloudfront_vpc_origin" "api" {
+  depends_on = [aws_internet_gateway.main, aws_lb_listener.api, aws_vpc_security_group_ingress_rule.alb_from_cloudfront]
+
   vpc_origin_endpoint_config {
     name                   = "${local.name}-api"
     arn                    = aws_lb.api.arn
@@ -60,8 +62,25 @@ resource "aws_cloudfront_function" "spa_routing" {
   JS
 }
 
-data "aws_cloudfront_cache_policy" "caching_optimized" {
-  name = "Managed-CachingOptimized"
+resource "aws_cloudfront_cache_policy" "frontend" {
+  name        = "${local.name}-frontend"
+  min_ttl     = 0 # honor no-cache on appsettings.json and other mutable assets
+  default_ttl = 0
+  max_ttl     = 31536000
+
+  parameters_in_cache_key_and_forwarded_to_origin {
+    enable_accept_encoding_brotli = true
+    enable_accept_encoding_gzip   = true
+    cookies_config {
+      cookie_behavior = "none"
+    }
+    headers_config {
+      header_behavior = "none"
+    }
+    query_strings_config {
+      query_string_behavior = "none"
+    }
+  }
 }
 
 data "aws_cloudfront_cache_policy" "caching_disabled" {
@@ -101,7 +120,7 @@ resource "aws_cloudfront_distribution" "app" {
     allowed_methods        = ["GET", "HEAD"]
     cached_methods         = ["GET", "HEAD"]
     compress               = true
-    cache_policy_id        = data.aws_cloudfront_cache_policy.caching_optimized.id
+    cache_policy_id        = aws_cloudfront_cache_policy.frontend.id
 
     function_association {
       event_type   = "viewer-request"
