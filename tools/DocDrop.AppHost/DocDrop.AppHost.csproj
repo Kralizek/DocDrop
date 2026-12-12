@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsAspireHost>true</IsAspireHost>
+    <Description>F5 for DocDrop: AWS SSO, shared Development settings from SSM, local substitutes for stateful dependencies.</Description>
+    <UserSecretsId>docdrop-apphost</UserSecretsId>
+    <!-- ASPIREAWSLAMBDA001: local Lambda emulation is a preview feature of Aspire.Hosting.AWS.
+         ASPIRE004: the processor is a class library on purpose; AddAWSLambdaFunction runs it. -->
+    <NoWarn>$(NoWarn);ASPIREAWSLAMBDA001;ASPIRE004</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.AWS" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+    <PackageReference Include="Aspire.Hosting.PostgreSQL" />
+    <PackageReference Include="AWSSDK.S3" />
+    <PackageReference Include="AWSSDK.SimpleSystemsManagement" />
+    <PackageReference Include="AWSSDK.SQS" />
+    <PackageReference Include="AWSSDK.SSO" />
+    <PackageReference Include="AWSSDK.SSOOIDC" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- AddAWSLambdaFunction<T> needs the generated Projects.* type. -->
+    <ProjectReference Include="..\..\src\DocDrop.Processor\DocDrop.Processor.csproj" IsAspireProjectResource="true" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" ExcludeAssets="all" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DocDrop.AppHost.Tests" />
+  </ItemGroup>
+
+</Project>
