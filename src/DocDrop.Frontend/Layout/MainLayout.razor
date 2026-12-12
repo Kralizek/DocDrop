@@ -1,0 +1,14 @@
+@inherits LayoutComponentBase
+@inject NavigationManager Navigation
+
+<header>
+    <h1>DocDrop</h1>
+    <AuthorizeView>
+        <Authorized>
+            <span class="muted">@context.User.FindFirst("email")?.Value
+                <button @onclick="@(() => Navigation.NavigateToLogout("authentication/logout"))">Sign out</button></span>
+        </Authorized>
+    </AuthorizeView>
+</header>
+
+<main>@Body</main>

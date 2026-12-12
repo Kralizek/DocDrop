@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0 auto; max-width: 52rem; padding: 2rem 1rem; line-height: 1.5; }
+header { display: flex; justify-content: space-between; align-items: baseline; }
+table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+th, td { text-align: left; padding: .4rem; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+.error { color: #c0392b; }
+.muted { opacity: .7; font-size: .9em; }
+#blazor-error-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; padding: .6rem 1rem; background: #ffe0e0; color: #000; }
+#blazor-error-ui .dismiss { cursor: pointer; float: right; }

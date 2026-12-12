@@ -1,0 +1,99 @@
+@page "/"
+@attribute [Authorize]
+@implements IDisposable
+@inject DocumentsClient Documents
+@inject IOptions<UploadOptions> Uploads
+
+<p>Upload a document. It goes straight to S3; a Lambda function processes it and the status below updates.</p>
+
+<InputFile OnChange="UploadAsync" disabled="@busy" />
+@if (error is not null)
+{
+    <p class="error">@error</p>
+}
+
+<table>
+    <thead><tr><th>File</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var document in documents)
+        {
+            <tr>
+                <td>@document.FileName<br /><span class="muted">@document.Sha256</span></td>
+                <td>@document.Status <span class="muted">@document.StatusReason</span></td>
+                <td>@document.SizeBytes</td>
+                <td><button @onclick="() => ShareAsync(document.Id)">Share</button></td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@if (shareLink is not null)
+{
+    <p>Share link: <a href="@shareLink" target="_blank">@shareLink</a></p>
+}
+
+@code {
+    private IReadOnlyList<DocumentDto> documents = [];
+    private string? error;
+    private string? shareLink;
+    private bool busy;
+    private PeriodicTimer? timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _ = PollAsync();
+    }
+
+    private async Task PollAsync()
+    {
+        timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        while (await timer.WaitForNextTickAsync())
+        {
+            if (documents.Any(d => d.Status is "PendingUpload" or "Processing"))
+            {
+                await RefreshAsync();
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task RefreshAsync() => documents = await Documents.ListAsync();
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        error = null;
+        var maxSize = Uploads.Value.MaxDocumentSizeBytes;
+
+        if (e.File.Size > maxSize)
+        {
+            error = $"Documents cannot exceed {maxSize} bytes.";
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            await using var stream = e.File.OpenReadStream(maxSize);
+            await Documents.UploadAsync(e.File.Name, string.IsNullOrEmpty(e.File.ContentType) ? "application/octet-stream" : e.File.ContentType, e.File.Size, stream);
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ShareAsync(Guid id)
+    {
+        var link = await Documents.ShareAsync(id);
+        shareLink = link?.Url.ToString();
+        error = link is null ? "Share links are not available in this environment." : null;
+    }
+
+    public void Dispose() => timer?.Dispose();
+}

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <PropertyGroup>
+    <Description>Blazor WebAssembly frontend served from S3 through CloudFront.</Description>
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+  </ItemGroup>
+
+  <!--
+    The browser configuration is not part of the build. wwwroot/appsettings.json is materialized:
+      - at deployment, from Terraform-managed GitHub Actions variables (see .github/workflows/deploy.yml);
+      - at F5, by the AppHost from the shared Development outlet.
+    Blazor only fetches configuration files that existed at build time, so the build writes an empty
+    placeholder when the file is missing. The placeholder is git-ignored.
+  -->
+  <PropertyGroup>
+    <_DocDropAppSettings>$(MSBuildProjectDirectory)\wwwroot\appsettings.json</_DocDropAppSettings>
+  </PropertyGroup>
+
+  <ItemGroup Condition="!Exists('$(_DocDropAppSettings)')">
+    <Content Include="wwwroot\appsettings.json" />
+  </ItemGroup>
+
+  <Target Name="WriteAppSettingsPlaceholder" BeforeTargets="BeforeBuild;ResolveStaticWebAssetsInputs" Condition="!Exists('$(_DocDropAppSettings)')">
+    <WriteLinesToFile File="$(_DocDropAppSettings)" Lines="{}" Overwrite="true" />
+  </Target>
+
+</Project>
