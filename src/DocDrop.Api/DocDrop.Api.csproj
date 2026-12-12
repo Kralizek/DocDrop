@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <Description>Document API hosted on ECS Fargate.</Description>
+    <UserSecretsId>docdrop-api</UserSecretsId>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Container image built with the .NET SDK: dotnet publish -t:PublishContainer -->
+    <ContainerRepository>docdrop-api</ContainerRepository>
+    <ContainerFamily>noble-chiseled</ContainerFamily>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Amazon.Extensions.Configuration.SystemsManager" />
+    <PackageReference Include="AWSSDK.Extensions.NETCore.Setup" />
+    <PackageReference Include="AWSSDK.S3" />
+    <PackageReference Include="AWSSDK.SecretsManager" />
+    <PackageReference Include="AWSSDK.SimpleSystemsManagement" />
+    <PackageReference Include="Kralizek.Extensions.Configuration.AWSSecretsManager" />
+    <PackageReference Include="Kralizek.Extensions.Configuration.Objects" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DocDrop.Documents\DocDrop.Documents.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DocDrop.Api.Tests" />
+  </ItemGroup>
+
+</Project>
