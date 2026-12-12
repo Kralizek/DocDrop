@@ -88,7 +88,7 @@ jobs:
             )' <<<"$FRONTEND_APPSETTINGS" > public-appsettings.json 2>/dev/null \
             || { echo "::error::FRONTEND_APPSETTINGS must match the public browser contract"; exit 1; }
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
