@@ -1,0 +1,114 @@
+using DocDrop.Api.Configuration;
+using DocDrop.Processor.Configuration;
+
+namespace DocDrop.Infrastructure.Tests;
+
+/// <summary>
+/// Terraform keys and application configuration keys are intentionally coupled. These tests make the
+/// coupling explicit: every published key must be read by its consumer, and every setting a consumer
+/// requires must be published.
+/// </summary>
+public class OutletContractTests
+{
+    private static readonly string Outlets = Repository.Read("infra", "environment", "outlets.tf");
+
+    private static IReadOnlyList<string> OutletKeys(string module) =>
+        Repository.MapKeys(Repository.Block(Repository.Block(Outlets, $"module \"{module}\""), "settings = {"))
+            .Select(key => key.Replace('/', ':'))
+            .ToList();
+
+    private static readonly string[] ApiKeys =
+    [
+        .. Repository.BindableKeys(typeof(StorageOptions), StorageOptions.SectionName),
+        .. Repository.BindableKeys(typeof(UploadPolicyOptions), UploadPolicyOptions.SectionName),
+        .. Repository.BindableKeys(typeof(CognitoOptions), CognitoOptions.SectionName),
+        .. Repository.BindableKeys(typeof(DatabaseOptions), DatabaseOptions.SectionName),
+        .. Repository.BindableKeys(typeof(ShareLinkOptions), ShareLinkOptions.SectionName),
+    ];
+
+    [Test]
+    public void Every_api_outlet_key_is_bound_by_the_api()
+    {
+        Assert.That(OutletKeys("api_outlet"), Is.SubsetOf(ApiKeys));
+    }
+
+    [TestCase("Storage:BucketName")]
+    [TestCase("Authentication:Authority")]
+    [TestCase("Authentication:ClientId")]
+    public void Settings_the_api_requires_at_startup_are_published(string key)
+    {
+        Assert.That(OutletKeys("api_outlet"), Does.Contain(key));
+    }
+
+    [Test]
+    public void Api_outlet_publishes_no_secret_values()
+    {
+        var settings = Repository.Block(Repository.Block(Outlets, "module \"api_outlet\""), "settings = {");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(settings, Does.Not.Contain("secret_string"));
+            Assert.That(settings, Does.Not.Contain("random_"));
+            Assert.That(settings, Does.Not.Contain("password"));
+        });
+    }
+
+    [Test]
+    public void Every_processor_variable_is_bound_by_the_processor()
+    {
+        var processor = Repository.Read("infra", "environment", "processor.tf");
+        var variables = Repository.MapKeys(Repository.Block(processor, "processor_environment = merge("))
+            .Concat(["Scanner__CredentialsSecretId"])
+            .Select(key => key.Replace("__", ":", StringComparison.Ordinal));
+
+        string[] processorKeys =
+        [
+            .. Repository.BindableKeys(typeof(ProcessorStorageOptions), ProcessorStorageOptions.SectionName),
+            .. Repository.BindableKeys(typeof(ProcessingOptions), ProcessingOptions.SectionName),
+            .. Repository.BindableKeys(typeof(ScannerOptions), ScannerOptions.SectionName),
+            "Database:CredentialsSecretId", // read by ProcessorConfiguration to load the connection string
+        ];
+
+        Assert.That(variables, Is.SubsetOf(processorKeys));
+    }
+
+    [Test]
+    public void Processor_receives_the_same_upload_limit_decision_as_the_api_and_the_browser()
+    {
+        var processor = Repository.Read("infra", "environment", "processor.tf");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(processor, Does.Contain("Processing__MaxDocumentSizeBytes = tostring(var.max_document_size_bytes)"));
+            Assert.That(Outlets, Does.Contain("\"Uploads/MaxDocumentSizeBytes\"  = tostring(var.max_document_size_bytes)"));
+            Assert.That(Outlets, Does.Contain("MaxDocumentSizeBytes = var.max_document_size_bytes"));
+        });
+    }
+
+    [Test]
+    public void AppHost_reads_exactly_what_the_apphost_outlet_publishes()
+    {
+        var appHost = Repository.Read("tools", "DocDrop.AppHost", "AppHost.cs");
+        var read = System.Text.RegularExpressions.Regex.Matches(appHost, """shared\["(?<key>[^"]+)"\]""")
+            .Select(m => m.Groups["key"].Value)
+            .Distinct()
+            .Order();
+
+        Assert.That(read, Is.EquivalentTo(OutletKeys("apphost_outlet")));
+    }
+
+    [Test]
+    public void Browser_contract_contains_public_identifiers_only()
+    {
+        var frontend = Repository.Block(Outlets, "frontend_settings = {");
+
+        // Keys read by src/DocDrop.Frontend (Program.cs, Configuration/FrontendOptions.cs).
+        Assert.Multiple(() =>
+        {
+            Assert.That(Repository.MapKeys(frontend), Is.EquivalentTo(new[] { "Api", "BaseUrl", "Authentication", "Authority", "ClientId", "Uploads", "MaxDocumentSizeBytes" }));
+            Assert.That(frontend, Does.Not.Contain("secretsmanager"));
+            Assert.That(frontend, Does.Not.Contain("password"));
+            Assert.That(frontend, Does.Not.Contain("client_secret"));
+        });
+    }
+}

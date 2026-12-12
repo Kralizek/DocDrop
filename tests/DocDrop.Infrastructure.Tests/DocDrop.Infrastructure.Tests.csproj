@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Static checks: Terraform outlets against the consumers that read them, IAM scoping, committed secrets. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DocDrop.Api\DocDrop.Api.csproj" />
+    <ProjectReference Include="..\..\src\DocDrop.Processor\DocDrop.Processor.csproj" />
+  </ItemGroup>
+</Project>
