@@ -1,0 +1,137 @@
+name: Deploy
+
+# Deploys artifacts that CI already built for a commit. Used for:
+#   - automatic deployment to development after a push to main;
+#   - promotion: the same commit to another environment;
+#   - redeployment after an infrastructure-only change (same version, new configuration).
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: environment
+        required: true
+      version:
+        description: Full commit SHA whose artifacts to deploy
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.version }} to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    # The GitHub environment selects the variables Terraform published for it and the only
+    # deployment role that environment can assume.
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Validate deployment inputs
+        env:
+          DEPLOY_ROLE_ARN: ${{ vars.DEPLOY_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
+          ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+          ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+          ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+          API_TASK_DEFINITION_ARN: ${{ vars.API_TASK_DEFINITION_ARN }}
+          PROCESSOR_FUNCTION_NAME: ${{ vars.PROCESSOR_FUNCTION_NAME }}
+          PROCESSOR_ALIAS: ${{ vars.PROCESSOR_ALIAS }}
+          FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+          FRONTEND_APPSETTINGS: ${{ vars.FRONTEND_APPSETTINGS }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::version must be a full commit SHA"; exit 1; }
+
+          missing=0
+          for name in DEPLOY_ROLE_ARN AWS_REGION ARTIFACTS_BUCKET ECR_REPOSITORY_URL ECS_CLUSTER ECS_SERVICE \
+                      API_TASK_DEFINITION_ARN PROCESSOR_FUNCTION_NAME PROCESSOR_ALIAS FRONTEND_BUCKET \
+                      CLOUDFRONT_DISTRIBUTION_ID FRONTEND_APPSETTINGS; do
+            if [ -z "${!name}" ]; then echo "::error::Variable $name is not set. Has Terraform been applied for this environment?"; missing=1; fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+          # The browser contract: required keys present, nothing that looks like a secret.
+          jq -e '.Api.BaseUrl and .Authentication.Authority and .Authentication.ClientId and .Uploads.MaxDocumentSizeBytes' \
+            <<<"$FRONTEND_APPSETTINGS" >/dev/null || { echo "::error::FRONTEND_APPSETTINGS is incomplete"; exit 1; }
+          if jq -r 'paths | map(tostring) | join(":")' <<<"$FRONTEND_APPSETTINGS" | grep -Eiq 'secret|password|token'; then
+            echo "::error::FRONTEND_APPSETTINGS contains a secret-looking key"; exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify artifacts exist
+        run: |
+          repository_url='${{ vars.ECR_REPOSITORY_URL }}'
+          aws ecr describe-images --repository-name "${repository_url#*/}" --image-ids imageTag="$VERSION" >/dev/null
+          aws s3api head-object --bucket '${{ vars.ARTIFACTS_BUCKET }}' --key "processor/$VERSION.zip" >/dev/null
+          aws s3api head-object --bucket '${{ vars.ARTIFACTS_BUCKET }}' --key "frontend/$VERSION.zip" >/dev/null
+
+      # Terraform owns the task definition (roles, bootstrap variables, secret references); CI only
+      # swaps the image. Starting from the Terraform-published revision picks up infrastructure changes.
+      - name: Deploy API
+        run: |
+          aws ecs describe-task-definition --task-definition '${{ vars.API_TASK_DEFINITION_ARN }}' --query taskDefinition \
+            | jq --arg image '${{ vars.ECR_REPOSITORY_URL }}'":$VERSION" '
+                .containerDefinitions |= map(if .name == "api" then .image = $image else . end)
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
+            > task-definition.json
+
+          revision=$(aws ecs register-task-definition --cli-input-json file://task-definition.json --query taskDefinition.taskDefinitionArn --output text)
+          aws ecs update-service --cluster '${{ vars.ECS_CLUSTER }}' --service '${{ vars.ECS_SERVICE }}' --task-definition "$revision" >/dev/null
+          aws ecs wait services-stable --cluster '${{ vars.ECS_CLUSTER }}' --services '${{ vars.ECS_SERVICE }}'
+
+      # Terraform owns the function configuration; CI owns the code. Publishing a version snapshots
+      # both, so redeploying the same artifact after a configuration change publishes a new version.
+      - name: Deploy processor
+        run: |
+          function='${{ vars.PROCESSOR_FUNCTION_NAME }}'
+          aws lambda update-function-code --function-name "$function" \
+            --s3-bucket '${{ vars.ARTIFACTS_BUCKET }}' --s3-key "processor/$VERSION.zip" >/dev/null
+          aws lambda wait function-updated-v2 --function-name "$function"
+
+          published=$(aws lambda publish-version --function-name "$function" --description "$VERSION" --query Version --output text)
+          aws lambda update-alias --function-name "$function" --name '${{ vars.PROCESSOR_ALIAS }}' --function-version "$published" >/dev/null
+          echo "Alias ${{ vars.PROCESSOR_ALIAS }} -> version $published"
+
+      # Same bundle for every environment; only appsettings.json is materialized here.
+      - name: Deploy frontend
+        env:
+          FRONTEND_APPSETTINGS: ${{ vars.FRONTEND_APPSETTINGS }}
+        run: |
+          aws s3 cp "s3://${{ vars.ARTIFACTS_BUCKET }}/frontend/$VERSION.zip" frontend.zip
+          mkdir site && unzip -q frontend.zip -d site
+
+          jq . <<<"$FRONTEND_APPSETTINGS" > site/appsettings.json
+          # S3 does not negotiate content encoding: drop precompressed copies, including stale ones of appsettings.json.
+          find site -name '*.br' -delete -o -name '*.gz' -delete
+
+          bucket='s3://${{ vars.FRONTEND_BUCKET }}'
+          # Fingerprinted framework files never change under the same name.
+          aws s3 sync site/_framework "$bucket/_framework" --delete --cache-control 'public, max-age=31536000, immutable'
+          # Everything else, including index.html and appsettings.json, is revalidated on every load.
+          aws s3 sync site "$bucket" --delete --exclude '_framework/*' --cache-control 'no-cache'
+
+          aws cloudfront create-invalidation --distribution-id '${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}' \
+            --paths '/index.html' '/appsettings.json' '/' >/dev/null

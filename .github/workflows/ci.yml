@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - run: dotnet restore DocDrop.slnx
+
+      - run: dotnet build DocDrop.slnx --configuration Release --no-restore
+
+      # Tests are their own execution context: no AWS credentials, no shared cloud resources, no Aspire.
+      - run: dotnet test DocDrop.slnx --configuration Release --no-build --logger "console;verbosity=normal"
+
+  infrastructure:
+    name: Validate Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13"
+
+      - run: terraform fmt -check -recursive infra
+
+      - name: terraform validate
+        run: |
+          for root in infra/shared infra/environment; do
+            terraform -chdir="$root" init -backend=false -input=false
+            terraform -chdir="$root" validate
+          done
+
+  workflows:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+
+  # Build once. Every environment receives these exact artifacts, addressed by commit SHA.
+  publish:
+    name: Publish artifacts
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, infrastructure, workflows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      # Repository-level variables published by infra/shared.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.BUILD_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: API container image
+        run: |
+          repository_url='${{ vars.ECR_REPOSITORY_URL }}'
+          if aws ecr describe-images --repository-name "${repository_url#*/}" --image-ids imageTag="$VERSION" >/dev/null 2>&1; then
+            echo "Image $VERSION already exists; tags are immutable."
+            exit 0
+          fi
+          dotnet publish src/DocDrop.Api/DocDrop.Api.csproj --configuration Release \
+            -t:PublishContainer \
+            -p:ContainerRegistry="${repository_url%%/*}" \
+            -p:ContainerRepository="${repository_url#*/}" \
+            -p:ContainerImageTag="$VERSION"
+
+      - name: Processor package
+        run: |
+          dotnet publish src/DocDrop.Processor/DocDrop.Processor.csproj --configuration Release \
+            --runtime linux-x64 --self-contained false --output artifacts/processor
+          (cd artifacts/processor && zip -qr ../processor.zip .)
+          aws s3 cp artifacts/processor.zip "s3://${{ vars.ARTIFACTS_BUCKET }}/processor/$VERSION.zip"
+
+      # Environment-agnostic: wwwroot/appsettings.json is an empty placeholder until deployment.
+      - name: Frontend bundle
+        run: |
+          dotnet publish src/DocDrop.Frontend/DocDrop.Frontend.csproj --configuration Release --output artifacts/frontend
+          test "$(cat artifacts/frontend/wwwroot/appsettings.json)" = "{}"
+          (cd artifacts/frontend/wwwroot && zip -qr ../../frontend.zip .)
+          aws s3 cp artifacts/frontend.zip "s3://${{ vars.ARTIFACTS_BUCKET }}/frontend/$VERSION.zip"
+
+  deploy-development:
+    name: Deploy to development
+    needs: publish
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: development
+      version: ${{ github.sha }}
+    permissions:
+      contents: read
+      id-token: write
