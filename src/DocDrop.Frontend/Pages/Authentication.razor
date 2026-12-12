@@ -1,7 +1,28 @@
 @page "/authentication/{action}"
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IJSRuntime JS
 
 <RemoteAuthenticatorView Action="@Action" />
 
 @code {
+    private bool providerSignOutStarted;
+
     [Parameter] public string? Action { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Action != RemoteAuthenticationActions.LogOutSucceeded || providerSignOutStarted)
+        {
+            return;
+        }
+
+        providerSignOutStarted = true;
+
+        // The local session must be gone before ending the one at Cognito.
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        if (state.User.Identity?.IsAuthenticated != true)
+        {
+            await JS.InvokeVoidAsync("CognitoAuthentication.signOutAtProvider");
+        }
+    }
 }

@@ -32,6 +32,9 @@ public sealed class S3UploadUrlIssuer(IAmazonS3 s3, IOptions<StorageOptions> opt
             Verb = HttpVerb.PUT,
             ContentType = contentType,
             Expires = expiresAt.UtcDateTime,
+
+            // The SDK presigns HTTPS URLs unless told otherwise, even for an http:// endpoint override (local emulator).
+            Protocol = options.Value.ServiceUrl?.Scheme == Uri.UriSchemeHttp ? Protocol.HTTP : Protocol.HTTPS,
         };
 
         var url = await s3.GetPreSignedURLAsync(request);

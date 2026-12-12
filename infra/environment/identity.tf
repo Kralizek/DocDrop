@@ -34,7 +34,8 @@ resource "aws_cognito_user_pool_client" "browser" {
   supported_identity_providers         = ["COGNITO"]
 
   callback_urls = [for origin in local.browser_origins : "${origin}/authentication/login-callback"]
-  logout_urls   = [for origin in local.browser_origins : "${origin}/authentication/logout-callback"]
+  # Cognito's hosted sign-out returns to the app root (wwwroot/js/cognito-authentication.js).
+  logout_urls = [for origin in local.browser_origins : "${origin}/"]
 
   access_token_validity  = 60
   id_token_validity      = 60

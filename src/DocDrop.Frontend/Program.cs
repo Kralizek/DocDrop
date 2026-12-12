@@ -24,11 +24,10 @@ builder.Services.AddOidcAuthentication(options =>
     options.ProviderOptions.DefaultScopes.Add("email");
 });
 
-builder.Services.AddTransient(sp => sp.GetRequiredService<AuthorizationMessageHandler>()
-    .ConfigureHandler(authorizedUrls: [apiBaseUrl.ToString()]));
-
+// Attaches the access token to API calls only (AuthorizationMessageHandler is registered by AddOidcAuthentication).
 builder.Services.AddHttpClient(DocumentsClient.ApiClient, client => client.BaseAddress = apiBaseUrl)
-    .AddHttpMessageHandler<AuthorizationMessageHandler>();
+    .AddHttpMessageHandler(sp => sp.GetRequiredService<AuthorizationMessageHandler>()
+        .ConfigureHandler(authorizedUrls: [apiBaseUrl.ToString()]));
 
 // Uploads go to S3 with a presigned URL and must not carry the user's token.
 builder.Services.AddHttpClient(DocumentsClient.UploadClient);

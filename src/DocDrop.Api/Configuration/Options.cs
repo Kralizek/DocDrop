@@ -40,6 +40,9 @@ public sealed class CognitoOptions
     /// <summary>The app client the browser signs in with. Cognito access tokens carry it in the client_id claim.</summary>
     [Required]
     public string ClientId { get; set; } = default!;
+
+    /// <summary>Only a local issuer (Floci) is served over plain HTTP; deployed environments keep the default.</summary>
+    public bool RequireHttpsMetadata { get; set; }
 }
 
 public sealed class CorsOptions

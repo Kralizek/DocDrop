@@ -29,6 +29,10 @@ public static class ApiDefaults
             LinkLifetime = TimeSpan.FromDays(1),
             SigningKeyRefreshInterval = TimeSpan.FromMinutes(15),
         },
+        Authentication = new
+        {
+            RequireHttpsMetadata = true,
+        },
         Database = new
         {
             ApplySchemaOnStartup = false,

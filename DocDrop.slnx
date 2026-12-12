@@ -9,6 +9,7 @@
     <Project Path="tests/DocDrop.Api.Tests/DocDrop.Api.Tests.csproj" />
     <Project Path="tests/DocDrop.AppHost.Tests/DocDrop.AppHost.Tests.csproj" />
     <Project Path="tests/DocDrop.Documents.Tests/DocDrop.Documents.Tests.csproj" />
+    <Project Path="tests/DocDrop.EndToEnd.Tests/DocDrop.EndToEnd.Tests.csproj" />
     <Project Path="tests/DocDrop.Processor.Tests/DocDrop.Processor.Tests.csproj" />
     <Project Path="tests/DocDrop.Infrastructure.Tests/DocDrop.Infrastructure.Tests.csproj" />
   </Folder>

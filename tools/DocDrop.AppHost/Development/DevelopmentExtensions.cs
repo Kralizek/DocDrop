@@ -20,26 +20,6 @@ public static class DevelopmentExtensions
     /// </summary>
     public static SharedDevelopmentSettings AddSharedDevelopmentSettings(this IDistributedApplicationBuilder builder, IAWSSDKConfig aws, string path)
     {
-        var offline = builder.Configuration.GetSection("DocDrop:SharedSettings:Offline");
-        if (offline.Exists())
-        {
-            var values = offline.AsEnumerable(makePathsRelative: true)
-                .Where(pair => pair.Value is not null)
-                .ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
-
-            var source = new OfflineSharedSettings(values);
-            var offlineSettings = new SharedDevelopmentSettings(source, source);
-
-            builder.Eventing.Subscribe<BeforeStartEvent>(async (@event, cancellationToken) =>
-            {
-                @event.Services.GetRequiredService<ILogger<SharedDevelopmentSettings>>()
-                    .LogWarning("Using offline shared settings: AWS SSO and SSM are skipped.");
-                await offlineSettings.LoadAsync(cancellationToken);
-            });
-
-            return offlineSettings;
-        }
-
         var profile = aws.Profile ?? throw new InvalidOperationException("An AWS profile is required for the AppHost.");
         var region = aws.Region ?? throw new InvalidOperationException("An AWS region is required for the AppHost.");
 

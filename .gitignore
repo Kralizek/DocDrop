@@ -497,3 +497,4 @@ backend.hcl
 terraform.tfvars
 environments/*.tfvars
 !*.example
+src/DocDrop.Frontend/wwwroot/local-oidc-configuration.json

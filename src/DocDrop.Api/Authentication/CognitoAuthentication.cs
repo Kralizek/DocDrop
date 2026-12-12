@@ -18,6 +18,7 @@ public static class CognitoAuthentication
             {
                 jwt.Authority = cognito.Value.Authority;
                 jwt.MapInboundClaims = false;
+                jwt.RequireHttpsMetadata = cognito.Value.RequireHttpsMetadata;
 
                 // Cognito access tokens have no "aud" claim: the app client is carried in "client_id"
                 // and checked by the authorization policy below.

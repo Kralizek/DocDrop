@@ -1,6 +1,8 @@
+using Amazon;
+using Amazon.Extensions.NETCore.Setup;
 using Amazon.Runtime;
-using Amazon.SimpleSystemsManagement;
-using Amazon.SimpleSystemsManagement.Model;
+
+using Microsoft.Extensions.Configuration;
 
 namespace DocDrop.AppHost.Development;
 
@@ -15,33 +17,30 @@ public interface ISharedSettingsSource
 }
 
 /// <summary>
-/// Reads the AppHost outlet (/docdrop/development/apphost/...) published by Terraform. Developers need
-/// read access to this path only: no Terraform state, no manual copying.
+/// Reads the AppHost outlet (/docdrop/development/apphost/...) published by Terraform, with the same
+/// official Systems Manager configuration provider the API uses. Developers need read access to this
+/// path only: no Terraform state, no manual copying.
 /// </summary>
-public sealed class SsmSharedSettingsSource(string path, Amazon.RegionEndpoint region) : ISharedSettingsSource
+public sealed class SsmSharedSettingsSource(string path, RegionEndpoint region) : ISharedSettingsSource
 {
-    public async Task<IReadOnlyDictionary<string, string>> LoadAsync(AWSCredentials credentials, CancellationToken cancellationToken)
+    public Task<IReadOnlyDictionary<string, string>> LoadAsync(AWSCredentials credentials, CancellationToken cancellationToken)
     {
-        using var ssm = new AmazonSimpleSystemsManagementClient(credentials, region);
-
-        var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var request = new GetParametersByPathRequest { Path = path, Recursive = true };
-
-        do
-        {
-            var response = await ssm.GetParametersByPathAsync(request, cancellationToken);
-
-            foreach (var parameter in response.Parameters ?? [])
+        // The provider loads when the configuration is built, so this runs strictly after the SSO check
+        // that produced the credentials.
+        var outlet = new ConfigurationBuilder()
+            .AddSystemsManager(source =>
             {
-                // /docdrop/development/apphost/Authentication/ClientId → Authentication:ClientId
-                settings[parameter.Name[path.Length..].Replace('/', ':')] = parameter.Value;
-            }
+                source.Path = path;
+                source.Optional = false;
+                source.AwsOptions = new AWSOptions { Credentials = credentials, Region = region };
+            })
+            .Build();
 
-            request.NextToken = response.NextToken;
-        }
-        while (!string.IsNullOrEmpty(request.NextToken));
+        IReadOnlyDictionary<string, string> settings = outlet.AsEnumerable()
+            .Where(pair => pair.Value is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
 
-        return settings;
+        return Task.FromResult(settings);
     }
 }
 
@@ -52,15 +51,32 @@ public sealed class SsmSharedSettingsSource(string path, Amazon.RegionEndpoint r
 /// </summary>
 public sealed class SharedDevelopmentSettings(IAwsSession session, ISharedSettingsSource source)
 {
+    private readonly TaskCompletionSource loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IReadOnlyDictionary<string, string>? values;
 
     public bool IsLoaded => values is not null;
 
+    /// <summary>
+    /// Completes once the settings are loaded. Resource callbacks await it rather than relying on the
+    /// order of AppHost events (a resource's BeforeResourceStartedEvent can fire before its WaitFor
+    /// dependencies are ready).
+    /// </summary>
+    public Task WhenLoaded => loaded.Task;
+
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
-        // Order matters: the SSM call needs credentials from a valid SSO session.
-        var credentials = await session.EnsureAuthenticatedAsync(cancellationToken);
-        values = await source.LoadAsync(credentials, cancellationToken);
+        try
+        {
+            // Order matters: the SSM call needs credentials from a valid SSO session.
+            var credentials = await session.EnsureAuthenticatedAsync(cancellationToken);
+            values = await source.LoadAsync(credentials, cancellationToken);
+            loaded.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            loaded.TrySetException(ex);
+            throw;
+        }
     }
 
     public string this[string key] => Get(key);
@@ -76,17 +92,4 @@ public sealed class SharedDevelopmentSettings(IAwsSession session, ISharedSettin
             ? value
             : throw new InvalidOperationException($"The shared Development outlet does not publish '{key}'. Has the infrastructure been applied?");
     }
-}
-
-/// <summary>
-/// Explicit opt-out of AWS for the AppHost (DocDrop:SharedSettings:Offline). Useful for trying the local
-/// loop without an AWS account; sign-in will not work unless the values point to a real user pool.
-/// </summary>
-public sealed class OfflineSharedSettings(IReadOnlyDictionary<string, string> values) : IAwsSession, ISharedSettingsSource
-{
-    public Task<AWSCredentials> EnsureAuthenticatedAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<AWSCredentials>(new AnonymousAWSCredentials());
-
-    public Task<IReadOnlyDictionary<string, string>> LoadAsync(AWSCredentials credentials, CancellationToken cancellationToken) =>
-        Task.FromResult(values);
 }
