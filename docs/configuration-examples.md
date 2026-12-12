@@ -21,7 +21,7 @@ stable when quoting.
 | 09 | Aspire initialization, AWS SSO helper and SSM retrieval in the right order | [`tools/DocDrop.AppHost/AppHost.cs`](../tools/DocDrop.AppHost/AppHost.cs#L13-L21), [`Development/DevelopmentExtensions.cs`](../tools/DocDrop.AppHost/Development/DevelopmentExtensions.cs#L21-L59) and [`Development/SharedDevelopmentSettings.cs`](../tools/DocDrop.AppHost/Development/SharedDevelopmentSettings.cs) (`LoadAsync`: SSO first, then SSM) |
 | 10 | Aspire local dependency substitution and configuration injection | [`tools/DocDrop.AppHost/AppHost.cs`](../tools/DocDrop.AppHost/AppHost.cs#L23-L127): PostgreSQL and Floci substitutes, API and processor wiring, browser JSON materialization; personal overrides in [`DevelopmentExtensions.cs`](../tools/DocDrop.AppHost/Development/DevelopmentExtensions.cs#L61-L78) |
 | 11 | Selecting the target environment and its deployment configuration | [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml#L1-L82): `environment` input → GitHub environment → Terraform-published variables and role; inputs validated before any AWS call |
-| 12 | Reusing existing artifacts during deployment | Build once in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml#L64-L117) (`publish`); deploy by commit SHA in [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml#L84-L118) ("Verify artifacts exist", "Deploy API", "Deploy processor") |
+| 12 | Reusing existing artifacts during deployment | Build once in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml#L64-L118) (`publish`); deploy by commit SHA in [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml#L84-L118) ("Verify artifacts exist", "Deploy API", "Deploy processor") |
 
 ## Optional supporting examples
 
