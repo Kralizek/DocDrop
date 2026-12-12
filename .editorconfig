@@ -1,0 +1,47 @@
+root = true
+
+[*]
+indent_style = space
+indent_size = 4
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+charset = utf-8
+
+[*.{json,yml,yaml,tf,tfvars,hcl,props,targets,csproj,slnx,xml,razor,html,css}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_style_var_for_built_in_types = true:silent
+csharp_style_var_when_type_is_apparent = true:silent
+csharp_style_var_elsewhere = true:silent
+dotnet_sort_system_directives_first = true
+
+# Sample code favours readability over library-grade ceremony.
+dotnet_diagnostic.CA1848.severity = none   # LoggerMessage delegates
+dotnet_diagnostic.CA1873.severity = none   # expensive logging argument evaluation
+dotnet_diagnostic.CA2007.severity = none   # ConfigureAwait
+dotnet_diagnostic.CA1031.severity = none   # catch general exception at process boundaries
+dotnet_diagnostic.CA1062.severity = none   # argument null validation (nullable reference types cover this)
+dotnet_diagnostic.CA1515.severity = none   # make types internal
+dotnet_diagnostic.CA1724.severity = none   # type names conflicting with namespaces
+dotnet_diagnostic.CA1056.severity = none   # URI properties as strings in options
+dotnet_diagnostic.CA1054.severity = none
+dotnet_diagnostic.CA1055.severity = none
+dotnet_diagnostic.CA2227.severity = none   # settable collections on options
+dotnet_diagnostic.CA1002.severity = none
+dotnet_diagnostic.CA1819.severity = none   # array properties on options
+
+[tests/**.cs]
+dotnet_diagnostic.CA1707.severity = none   # underscores in test names
+dotnet_diagnostic.CA2000.severity = none
+dotnet_diagnostic.CA1861.severity = none
+dotnet_diagnostic.CA1859.severity = none
+dotnet_diagnostic.CA2234.severity = none
+
+[src/DocDrop.Processor/Function.cs]
+dotnet_diagnostic.CA1716.severity = none   # "Function" is the Lambda handler convention of the template

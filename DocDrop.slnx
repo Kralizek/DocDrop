@@ -1,0 +1,23 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DocDrop.Api/DocDrop.Api.csproj" />
+    <Project Path="src/DocDrop.Documents/DocDrop.Documents.csproj" />
+    <Project Path="src/DocDrop.Frontend/DocDrop.Frontend.csproj" />
+    <Project Path="src/DocDrop.Processor/DocDrop.Processor.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DocDrop.Api.Tests/DocDrop.Api.Tests.csproj" />
+    <Project Path="tests/DocDrop.AppHost.Tests/DocDrop.AppHost.Tests.csproj" />
+    <Project Path="tests/DocDrop.Documents.Tests/DocDrop.Documents.Tests.csproj" />
+    <Project Path="tests/DocDrop.Processor.Tests/DocDrop.Processor.Tests.csproj" />
+    <Project Path="tests/DocDrop.Infrastructure.Tests/DocDrop.Infrastructure.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/DocDrop.AppHost/DocDrop.AppHost.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+  </Folder>
+</Solution>

@@ -1,0 +1,5 @@
+{
+  "appHost": {
+    "path": "tools/DocDrop.AppHost/DocDrop.AppHost.csproj"
+  }
+}
