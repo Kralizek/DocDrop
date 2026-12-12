@@ -64,7 +64,8 @@ jobs:
   # Build once. Every environment receives these exact artifacts, addressed by commit SHA.
   publish:
     name: Publish artifacts
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Skipped until infra/shared has been applied and has published the build variables.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.BUILD_ROLE_ARN != ''
     needs: [test, infrastructure, workflows]
     runs-on: ubuntu-latest
     permissions:
