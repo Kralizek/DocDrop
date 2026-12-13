@@ -18,7 +18,21 @@
     <PackageReference Include="Kralizek.Extensions.Configuration.AWSSecretsManager" />
     <PackageReference Include="Kralizek.Extensions.Configuration.Objects" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="MinimalOpenAPI" />
   </ItemGroup>
+
+  <!--
+    The authoritative HTTP contract. MinimalOpenAPI generates contracts, handler base classes and endpoint
+    mapping from it at build time; the handlers under Documents/ and ShareLinks/ implement them.
+    401 and 403 come from the authentication and authorization middleware, never from a handler.
+  -->
+  <ItemGroup>
+    <OpenApi Include="openapi.yaml" ExcludeStatusCodesFromHandlers="401;403" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+  </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\DocDrop.Documents\DocDrop.Documents.csproj" />

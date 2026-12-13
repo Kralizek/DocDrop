@@ -1,0 +1,340 @@
+openapi: "3.1.0"
+info:
+  title: DocDrop API
+  version: "1.0.0"
+  description: |
+    The HTTP API of DocDrop. This document is the authoritative contract: MinimalOpenAPI generates the
+    request and response types, handler base classes and endpoint mapping from it at build time.
+
+    CloudFront forwards `/api/*` to the load balancer unchanged, so every path carries the `/api` prefix.
+
+    Owner operations require a Cognito access token issued to the application's own app client. Documents
+    belong to the token's subject: the owner is never taken from the request, and someone else's document
+    is indistinguishable from a missing one.
+  license:
+    name: MIT
+    identifier: MIT
+
+tags:
+  - name: Documents
+    description: Documents owned by the signed-in user.
+  - name: Share links
+    description: Optional, signed read-only links to a document's status.
+  - name: Operations
+    description: Operational endpoints.
+
+security:
+  - cognito: []
+
+paths:
+  /api/health:
+    get:
+      operationId: getHealth
+      summary: Report that the API is running.
+      tags: [Operations]
+      security: []
+      responses:
+        "200":
+          description: The API is running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/documents:
+    post:
+      operationId: createDocument
+      summary: Register a document and issue a presigned upload URL.
+      description: |
+        Records the document as `PendingUpload` and returns a presigned S3 `PUT` URL bound to one object key
+        under the caller's prefix (`uploads/{sub}/{document-id}`). The browser uploads the content straight
+        to S3 with that URL; the API never receives the file.
+
+        The upload policy is configuration-owned (`Uploads` section): the allowed content types (compared
+        case-insensitively) and the maximum size. Violations are reported together, keyed by request member.
+      tags: [Documents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDocumentRequest"
+      responses:
+        "201":
+          description: The document was registered. `Location` addresses it.
+          headers:
+            Location:
+              description: The document's URL, `/api/documents/{id}`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateDocumentResponse"
+        "400":
+          description: |
+            The request violates the upload policy. A body that is not valid JSON, or whose members have the
+            wrong JSON types, is rejected with an empty 400 before validation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/HttpValidationProblemDetails"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    get:
+      operationId: listDocuments
+      summary: List the caller's documents.
+      tags: [Documents]
+      responses:
+        "200":
+          description: The caller's documents, possibly none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DocumentResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/documents/{id}:
+    parameters:
+      - $ref: "#/components/parameters/DocumentId"
+    get:
+      operationId: getDocument
+      summary: Get one of the caller's documents.
+      tags: [Documents]
+      responses:
+        "200":
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No such document, or it belongs to someone else. The body is empty.
+
+  /api/documents/{id}/share:
+    parameters:
+      - $ref: "#/components/parameters/DocumentId"
+    post:
+      operationId: createShareLink
+      summary: Create a signed, expiring link to one of the caller's documents.
+      description: |
+        Share links are an optional capability (`ShareLinks` section). Its settings are validated when a link
+        is requested, not when the API starts.
+      tags: [Share links]
+      responses:
+        "200":
+          description: The signed link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareLinkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: |
+            Share links are not enabled in this environment, or there is no such document, or it belongs to
+            someone else.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "503":
+          description: Share links are enabled, but no signing key is available.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/shared/{token}:
+    get:
+      operationId: getSharedDocument
+      summary: Resolve a share link anonymously.
+      tags: [Share links]
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: The signed token from the share link URL.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The shared document's name and status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedDocumentResponse"
+        "404":
+          description: |
+            The token is invalid or expired, share links are disabled, or the document no longer exists.
+            The body is empty.
+
+components:
+  securitySchemes:
+    cognito:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A Cognito access token (`token_use` = `access`) with a `sub` claim, issued to the application's app
+        client (`client_id`). ID tokens and tokens of other app clients are rejected with 403.
+
+  parameters:
+    DocumentId:
+      name: id
+      in: path
+      required: true
+      description: The document identifier. Values that are not GUIDs do not match the route (404).
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    Unauthorized:
+      description: No valid bearer token. The body is empty.
+    Forbidden:
+      description: The token is not an access token of the application's app client. The body is empty.
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+
+    DocumentStatus:
+      type: string
+      description: |
+        `PendingUpload`: the upload URL was issued and the object has not arrived yet.
+        `Processing`: the processor picked up the upload.
+        `Processed`: processing completed.
+        `Rejected`: the processor refused the document; `statusReason` says why.
+      enum: [PendingUpload, Processing, Processed, Rejected]
+
+    CreateDocumentRequest:
+      type: object
+      required: [fileName, contentType, sizeBytes]
+      properties:
+        fileName:
+          type: string
+          description: The file's name. Only the last path segment is kept.
+        contentType:
+          type: string
+          description: The media type the browser will upload with. Must be one of the allowed content types.
+        sizeBytes:
+          type: integer
+          format: int64
+          description: The size the browser will upload. Must be positive and within the configured limit.
+
+    CreateDocumentResponse:
+      type: object
+      required: [document, uploadUrl, uploadUrlExpiresAt]
+      properties:
+        document:
+          $ref: "#/components/schemas/DocumentResponse"
+        uploadUrl:
+          type: string
+          format: uri
+          description: Presigned S3 `PUT` URL for exactly this document's object key. It is the only credential the upload needs.
+        uploadUrlExpiresAt:
+          type: string
+          format: date-time
+
+    DocumentResponse:
+      type: object
+      required: [id, fileName, contentType, status, sizeBytes, sha256, statusReason, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        contentType:
+          type: string
+        status:
+          $ref: "#/components/schemas/DocumentStatus"
+        sizeBytes:
+          type: [integer, "null"]
+          format: int64
+          description: The size measured by the processor; `null` until processed.
+        sha256:
+          type: [string, "null"]
+          description: Hex-encoded SHA-256 of the content; `null` until processed.
+        statusReason:
+          type: [string, "null"]
+          description: Why the document was rejected; otherwise `null`.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ShareLinkResponse:
+      type: object
+      required: [url, expiresAt]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: The public link, under the configured public base URL.
+        expiresAt:
+          type: string
+          format: date-time
+
+    SharedDocumentResponse:
+      type: object
+      required: [fileName, status]
+      properties:
+        fileName:
+          type: string
+        status:
+          $ref: "#/components/schemas/DocumentStatus"
+
+    ProblemDetails:
+      type: object
+      description: RFC 9457 problem details, as written by ASP.NET Core.
+      properties:
+        type:
+          type: [string, "null"]
+        title:
+          type: [string, "null"]
+        status:
+          type: [integer, "null"]
+          format: int32
+        detail:
+          type: [string, "null"]
+        instance:
+          type: [string, "null"]
+        traceId:
+          type: string
+          description: The request's W3C trace identifier.
+
+    HttpValidationProblemDetails:
+      type: object
+      description: Problem details with the validation errors, keyed by request member.
+      allOf:
+        - $ref: "#/components/schemas/ProblemDetails"
+      properties:
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string

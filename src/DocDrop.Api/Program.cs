@@ -1,8 +1,11 @@
 using DocDrop.Api.Authentication;
 using DocDrop.Api.Configuration;
 using DocDrop.Api.Documents;
+using DocDrop.Api.Http;
 using DocDrop.Api.ShareLinks;
 using DocDrop.Documents;
+
+using MinimalOpenAPI;
 
 using Npgsql;
 
@@ -38,6 +41,12 @@ builder.Services.AddCognitoAuthentication();
 builder.Services.AddProblemDetails();
 builder.Services.AddCors();
 
+// The HTTP API: contracts and handler base classes generated from openapi.yaml, implemented under Documents/, ShareLinks/ and Http/.
+builder.Services.AddMinimalOpenApi();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<RequestContext>();
+builder.Services.OmitUnsetOptionalContractMembers();
+
 var app = builder.Build();
 
 // Validate the connection string even when the API is not responsible for creating the schema.
@@ -56,11 +65,9 @@ app.UseCors(cors => cors
 app.UseAuthentication();
 app.UseAuthorization();
 
-// CloudFront forwards /api/* to the load balancer, so the API owns the /api prefix in every environment.
-var api = app.MapGroup("/api");
-api.MapGet("/health", () => TypedResults.Ok(new { status = "ok" })).AllowAnonymous();
-api.MapDocumentEndpoints();
-api.MapShareLinkEndpoints();
+// CloudFront forwards /api/* to the load balancer, so the contract's paths carry the /api prefix.
+// Every operation requires a document owner unless the contract marks it anonymous (see Http/EndpointConfiguration.cs).
+app.MapMinimalOpenApiEndpoints().RequireAuthorization(CognitoAuthentication.DocumentOwnerPolicy);
 
 await app.RunAsync();
 

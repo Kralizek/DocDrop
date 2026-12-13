@@ -2,15 +2,13 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 
-using DocDrop.Api.Documents;
-using DocDrop.Api.ShareLinks;
-using DocDrop.Documents;
+using DocDrop.Api.Openapi.Contracts;
 
 namespace DocDrop.Api.Tests;
 
 public class DocumentEndpointTests
 {
-    private static CreateDocumentRequest Valid() => new("report.pdf", "application/pdf", 1024);
+    private static CreateDocumentRequest Valid() => new() { FileName = "report.pdf", ContentType = "application/pdf", SizeBytes = 1024 };
 
     [Test]
     public async Task Health_is_anonymous()
@@ -63,8 +61,8 @@ public class DocumentEndpointTests
         Assert.Multiple(() =>
         {
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
-            Assert.That(created!.UploadUrl.AbsolutePath, Is.EqualTo($"/uploads/alice/{created.Document.Id}"));
-            Assert.That(created.Document.Status, Is.EqualTo(nameof(DocumentStatus.PendingUpload)));
+            Assert.That(new Uri(created!.UploadUrl).AbsolutePath, Is.EqualTo($"/uploads/alice/{created.Document.Id}"));
+            Assert.That(created.Document.Status, Is.EqualTo(DocumentStatus.PendingUpload));
         });
     }
 
@@ -162,11 +160,12 @@ public class DocumentEndpointTests
         var link = await (await factory.CreateClientFor("alice").PostAsync(new Uri($"/api/documents/{created!.Document.Id}/share", UriKind.Relative), null))
             .Content.ReadFromJsonAsync<ShareLinkResponse>();
 
-        var shared = await factory.CreateClientFor(subject: null).GetFromJsonAsync<SharedDocumentResponse>(link!.Url.PathAndQuery);
+        var url = new Uri(link!.Url);
+        var shared = await factory.CreateClientFor(subject: null).GetFromJsonAsync<SharedDocumentResponse>(url.PathAndQuery);
 
         Assert.Multiple(() =>
         {
-            Assert.That(link.Url.Host, Is.EqualTo("example.cloudfront.net"));
+            Assert.That(url.Host, Is.EqualTo("example.cloudfront.net"));
             Assert.That(shared!.FileName, Is.EqualTo("report.pdf"));
         });
     }

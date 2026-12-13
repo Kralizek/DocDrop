@@ -104,6 +104,8 @@ public sealed class InMemoryDocumentStore : IDocumentStore
 {
     private readonly ConcurrentDictionary<Guid, Document> documents = new();
 
+    public int Count => documents.Count;
+
     public Task CreateAsync(Document document, CancellationToken cancellationToken)
     {
         documents[document.Id] = document;
