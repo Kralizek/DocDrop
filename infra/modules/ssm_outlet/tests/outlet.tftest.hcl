@@ -190,3 +190,63 @@ run "a_key_is_ordinary_or_sensitive_not_both" {
 
   expect_failures = [var.sensitive_settings]
 }
+
+run "application_rejects_nested_path" {
+  command = plan
+
+  variables {
+    application = "nested/path"
+  }
+
+  expect_failures = [var.application]
+}
+
+run "application_rejects_empty" {
+  command = plan
+
+  variables {
+    application = ""
+  }
+
+  expect_failures = [var.application]
+}
+
+run "application_rejects_wildcard" {
+  command = plan
+
+  variables {
+    application = "test*"
+  }
+
+  expect_failures = [var.application]
+}
+
+run "environment_rejects_nested_path" {
+  command = plan
+
+  variables {
+    environment = "nested/path"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "environment_rejects_empty" {
+  command = plan
+
+  variables {
+    environment = ""
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "environment_rejects_wildcard" {
+  command = plan
+
+  variables {
+    environment = "test*"
+  }
+
+  expect_failures = [var.environment]
+}

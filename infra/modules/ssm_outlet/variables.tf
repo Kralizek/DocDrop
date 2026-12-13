@@ -1,11 +1,21 @@
 variable "application" {
   description = "Application segment of the outlet paths."
   type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]*$", var.application))
+    error_message = "Application names are lower-case identifiers."
+  }
 }
 
 variable "environment" {
   description = "Infrastructure environment segment of the outlet paths."
   type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]*$", var.environment))
+    error_message = "Infrastructure environment names are lower-case identifiers."
+  }
 }
 
 variable "consumer" {

@@ -155,6 +155,20 @@ public partial class SecurityTests
     }
 
     [Test]
+    public void Migrator_customer_managed_key_decryption_is_limited_to_ssm_and_the_connection_string()
+    {
+        var migrator = Repository.Read("infra", "environment", "migrator.tf");
+        var policy = Repository.Block(migrator, "data \"aws_iam_policy_document\" \"migrator_execution_connection_string\"");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(policy, Does.Contain("actions   = [\"kms:Decrypt\"]").And.Contain("resources = [statement.value]"));
+            Assert.That(policy, Does.Contain("variable = \"kms:ViaService\"").And.Contain("values   = [\"ssm.${local.region}.amazonaws.com\"]"));
+            Assert.That(policy, Does.Contain("variable = \"kms:EncryptionContext:PARAMETER_ARN\"").And.Contain("values   = [local.migrator_connection_string_arn]"));
+        });
+    }
+
+    [Test]
     public void The_migrator_has_no_task_role_and_no_route_through_a_nat_gateway()
     {
         var migrator = Repository.Read("infra", "environment", "migrator.tf");

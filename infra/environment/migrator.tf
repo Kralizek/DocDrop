@@ -50,6 +50,12 @@ data "aws_iam_policy_document" "migrator_execution_connection_string" {
 
       condition {
         test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["ssm.${local.region}.amazonaws.com"]
+      }
+
+      condition {
+        test     = "StringEquals"
         variable = "kms:EncryptionContext:PARAMETER_ARN"
         values   = [local.migrator_connection_string_arn]
       }
