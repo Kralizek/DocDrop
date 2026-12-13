@@ -66,10 +66,37 @@ public sealed class PostgresServer
         return value is null or DBNull ? default : (T)value;
     }
 
+    /// <summary>The documents table's columns, constraints and indexes as sorted lines; empty when it does not exist.</summary>
     public static async Task<IReadOnlyList<string>> DescribeDocumentsTableAsync(string connectionString)
     {
+        const string Sql = """
+            SELECT 'column ' || column_name || ' ' || data_type || ' ' || is_nullable || COALESCE(' DEFAULT ' || column_default, '')
+              FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = @table
+            UNION ALL
+            SELECT 'constraint ' || c.conname || ' ' || pg_get_constraintdef(c.oid)
+              FROM pg_constraint c
+              JOIN pg_class t ON t.oid = c.conrelid
+             WHERE t.relnamespace = current_schema()::regnamespace AND t.relname = @table
+            UNION ALL
+            SELECT 'index ' || indexdef
+              FROM pg_indexes
+             WHERE schemaname = current_schema() AND tablename = @table
+            """;
+
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
-        return await DataMigrator.LegacySchemaAdoption.DescribeTableAsync(connection, null, DocumentsDbContext.DocumentsTable, CancellationToken.None);
+        await using var command = new NpgsqlCommand(Sql, connection);
+        command.Parameters.AddWithValue("table", DocumentsDbContext.DocumentsTable);
+
+        var lines = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            lines.Add(reader.GetString(0));
+        }
+
+        lines.Sort(StringComparer.Ordinal);
+        return lines;
     }
 }

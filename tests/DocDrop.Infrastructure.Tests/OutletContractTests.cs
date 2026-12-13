@@ -12,8 +12,12 @@ public class OutletContractTests
 {
     private static readonly string Outlets = Repository.Read("infra", "environment", "outlets.tf");
 
-    private static IReadOnlyList<string> OutletKeys(string module) =>
-        Repository.MapKeys(Repository.Block(Repository.Block(Outlets, $"module \"{module}\""), "settings = {"))
+    // "  settings = {" with its indentation, so that it does not match "sensitive_settings = {".
+    private static string OutletBlock(string module, string map = "settings") =>
+        Repository.Block(Repository.Block(Outlets, $"module \"{module}\""), $"\n  {map} = {{");
+
+    private static IReadOnlyList<string> OutletKeys(string module, string map = "settings") =>
+        Repository.MapKeys(OutletBlock(module, map))
             .Select(key => key.Replace('/', ':'))
             .ToList();
 
@@ -40,15 +44,40 @@ public class OutletContractTests
     }
 
     [Test]
-    public void Api_outlet_publishes_no_secret_values()
+    public void Api_outlet_sensitive_keys_are_read_by_the_api()
     {
-        var settings = Repository.Block(Repository.Block(Outlets, "module \"api_outlet\""), "settings = {");
+        // The API reads ConnectionStrings:Documents through GetDocumentsConnectionString().
+        Assert.That(OutletKeys("api_outlet", "sensitive_settings"), Is.EqualTo(new[] { $"ConnectionStrings:{DocDrop.Documents.Persistence.DocumentsDatabase.ConnectionStringName}" }));
+    }
+
+    [Test]
+    public void Every_api_sensitive_setting_is_injected_by_ecs_under_its_own_key_and_nothing_else_is()
+    {
+        var container = Repository.Block(Repository.Read("infra", "environment", "api.tf"), "container_definitions = jsonencode([{");
+        var injected = System.Text.RegularExpressions.Regex.Matches(container, """\{ name = "(?<name>[A-Za-z0-9_]+)", valueFrom = module\.api_outlet\.sensitive_parameter_arns\["(?<key>[A-Za-z0-9/]+)"\] \}""")
+            .Select(m => (m.Groups["name"].Value, m.Groups["key"].Value))
+            .ToList();
+        var expected = Repository.MapKeys(OutletBlock("api_outlet", "sensitive_settings"))
+            .Select(key => (key.Replace("/", "__", StringComparison.Ordinal), key));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(injected, Is.EquivalentTo(expected));
+            Assert.That(container.Split('\n').Count(line => line.Contains("valueFrom", StringComparison.Ordinal)), Is.EqualTo(injected.Count), "every secret comes from the outlet");
+        });
+    }
+
+    [Test]
+    public void Api_outlet_ordinary_settings_publish_no_secret_values()
+    {
+        var settings = OutletBlock("api_outlet");
 
         Assert.Multiple(() =>
         {
             Assert.That(settings, Does.Not.Contain("secret_string"));
             Assert.That(settings, Does.Not.Contain("random_"));
             Assert.That(settings, Does.Not.Contain("password"));
+            Assert.That(settings, Does.Not.Contain("connection_string"));
         });
     }
 
