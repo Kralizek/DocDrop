@@ -1,11 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Document metadata model and PostgreSQL store shared by the API and the processor.</Description>
+    <Description>Document metadata model, EF Core persistence and migrations shared by the API, the processor and the data migrator.</Description>
   </PropertyGroup>
 
+  <!--
+    EF Core and Npgsql are referenced directly, not only through the provider, so that their centrally managed
+    versions flow to every consumer of this project. Projects outside this repository's central package
+    management (the Aspire Lambda emulator wraps the processor in a generated project) would otherwise resolve
+    the provider's minimum versions and fail to load the ones this assembly was compiled against.
+  -->
   <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
     <PackageReference Include="Npgsql" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
   </ItemGroup>
 
 </Project>

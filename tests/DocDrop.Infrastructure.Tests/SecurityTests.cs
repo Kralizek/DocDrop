@@ -13,16 +13,20 @@ public partial class SecurityTests
     [Test]
     public void Parameter_store_access_is_the_outlet_module_plus_one_injected_parameter()
     {
-        foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal) && !f.EndsWith("api.tf", StringComparison.Ordinal)))
+        string[] injectors = ["api.tf", "migrator.tf"];
+
+        foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal) && !injectors.Any(name => f.EndsWith(name, StringComparison.Ordinal))))
         {
             Assert.That(File.ReadAllText(file), Does.Not.Contain("\"ssm:"), file);
         }
 
-        // The ECS execution role reads exactly the connection string parameter, to inject it at task start.
-        var api = Repository.Read("infra", "environment", "api.tf");
-        var grants = SsmStatement().Matches(api).Select(m => (m.Groups["actions"].Value, m.Groups["resources"].Value));
+        // Each ECS execution role reads exactly the connection string parameter, to inject it at task start.
+        foreach (var name in injectors)
+        {
+            var grants = SsmStatement().Matches(Repository.Read("infra", "environment", name)).Select(m => (m.Groups["actions"].Value, m.Groups["resources"].Value));
 
-        Assert.That(grants, Is.EqualTo(new[] { ("[\"ssm:GetParameters\"]", "[aws_ssm_parameter.database_connection_string.arn]") }));
+            Assert.That(grants, Is.EqualTo(new[] { ("[\"ssm:GetParameters\"]", "[aws_ssm_parameter.database_connection_string.arn]") }), name);
+        }
     }
 
     [Test]
@@ -39,6 +43,7 @@ public partial class SecurityTests
             Assert.That(parameter, Does.Contain("name        = \"/${var.application}/${var.environment}/database/connection-string\""));
             Assert.That(parameter, Does.Not.Contain("/api/").And.Not.Contain("/apphost/"));
             Assert.That(api, Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = aws_ssm_parameter.database_connection_string.arn }"));
+            Assert.That(Repository.Read("infra", "environment", "migrator.tf"), Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = aws_ssm_parameter.database_connection_string.arn }"));
             Assert.That(outlets, Does.Not.Contain("database_connection_string").And.Not.Contain("random_password"));
         });
     }
@@ -80,6 +85,43 @@ public partial class SecurityTests
             """["ecr:GetAuthorizationToken"]""",
             """["ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"]""",
         }));
+    }
+
+    [Test]
+    public void The_deploy_role_can_only_run_the_migrator_and_pass_its_execution_role()
+    {
+        var deployment = Repository.Read("infra", "environment", "deployment.tf");
+        // A policy statement: from its sid to the closing brace at statement indentation.
+        string Statement(string sid)
+        {
+            var start = deployment.IndexOf($"sid       = \"{sid}\"", StringComparison.Ordinal);
+            Assert.That(start, Is.GreaterThanOrEqualTo(0), sid);
+            return deployment[start..deployment.IndexOf("\n  }", start, StringComparison.Ordinal)];
+        }
+
+        var run = Statement("RunMigrator");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(deployment.Split('\n').Count(line => line.Contains("\"ecs:RunTask\"", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(run, Does.Contain("task-definition/${aws_ecs_task_definition.migrator.family}:*"));
+            Assert.That(run, Does.Contain("variable = \"ecs:cluster\"").And.Contain("values   = [aws_ecs_cluster.main.arn]"));
+            Assert.That(Statement("PassTaskRoles"), Does.Contain("aws_iam_role.migrator_execution.arn").And.Contain("ecs-tasks.amazonaws.com"));
+            Assert.That(Statement("WatchMigrator"), Does.Contain("task/${aws_ecs_cluster.main.name}/*"));
+        });
+    }
+
+    [Test]
+    public void The_migrator_has_no_task_role_and_no_route_through_a_nat_gateway()
+    {
+        var migrator = Repository.Read("infra", "environment", "migrator.tf");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Repository.Block(migrator, "resource \"aws_ecs_task_definition\" \"migrator\""), Does.Not.Contain("task_role_arn"));
+            Assert.That(AllTerraform(), Does.Not.Contain("aws_nat_gateway"));
+            Assert.That(AllTerraform(), Does.Not.Contain("vpc_endpoint_type = \"Interface\""));
+        });
     }
 
     [Test]

@@ -43,6 +43,14 @@ variable "ecr_repository_url" {
   type = string
 }
 
+variable "migrator_ecr_repository_arn" {
+  type = string
+}
+
+variable "migrator_ecr_repository_url" {
+  type = string
+}
+
 # --- Environment decisions ---------------------------------------------------------------------
 
 variable "max_document_size_bytes" {

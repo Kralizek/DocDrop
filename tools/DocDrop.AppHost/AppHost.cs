@@ -87,11 +87,18 @@ void UseLocalAws(EnvironmentCallbackContext context)
     context.EnvironmentVariables["AWS_REGION"] = storage.Region;
 }
 
-// 3. The API: the same configuration contract as on ECS, delivered as environment variables instead of SSM.
+// 3. The data migrator: applies pending migrations once and exits, as the one-off ECS task does on deployment.
+//    Same contract as in the cloud: ConnectionStrings__Documents, here from the database reference.
+var migrator = builder.AddDotnetProject("migrator", "../../tools/DocDrop.DataMigrator/DocDrop.DataMigrator.csproj")
+    .WithReference(database)
+    .WaitFor(database);
+
+// 4. The API: the same configuration contract as on ECS, delivered as environment variables instead of SSM.
+//    It starts only after a successful migration; a failed one leaves it waiting, as a failed deployment would.
 var api = builder.AddDotnetProject("api", "../../src/DocDrop.Api/DocDrop.Api.csproj")
     .WithHttpHealthCheck("/api/health")
     .WithReference(database)
-    .WaitFor(database)
+    .WaitForCompletion(migrator)
     .WaitFor(floci)
     .WithEnvironment(UseLocalAws)
     .WithEnvironment(async context =>
@@ -108,7 +115,6 @@ var api = builder.AddDotnetProject("api", "../../src/DocDrop.Api/DocDrop.Api.csp
     .WithEnvironment("Storage__BucketName", storage.BucketName)
     .WithEnvironment("Storage__ServiceUrl", storage.ServiceUrl.ToString())
     .WithEnvironment("Storage__ForcePathStyle", "true")
-    .WithEnvironment("Database__ApplySchemaOnStartup", "true")
     .WithEnvironment("ShareLinks__Enabled", "true")
     .WithEnvironment("ShareLinks__SigningKeys__Current", Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
 
@@ -118,12 +124,12 @@ api.WithEnvironment(context =>
     context.EnvironmentVariables["Cors__AllowedOrigins__0"] = frontendOrigin;
 }).WithPersonalOverrides(builder.Configuration);
 
-// 4. The processor runs in the Aspire Lambda emulator, fed by an SQS poller pointed at Floci.
+// 5. The processor runs in the Aspire Lambda emulator, fed by an SQS poller pointed at Floci.
 var processor = builder.AddAWSLambdaFunction<Projects.DocDrop_Processor>(
         "processor",
         lambdaHandler: "DocDrop.Processor::DocDrop.Processor.Function::FunctionHandlerAsync")
     .WithReference(database)
-    .WaitFor(database)
+    .WaitForCompletion(migrator)
     .WaitFor(floci)
     .WithEnvironment(UseLocalAws)
     .WithEnvironment(async context =>
@@ -146,7 +152,7 @@ builder.CreateResourceBuilder(poller)
     .WithEnvironment("AWS_ENDPOINT_URL_SQS", storage.ServiceUrl.ToString())
     .WaitFor(floci);
 
-// 5. The frontend: the AppHost materializes the same public contract the deployment pipeline writes.
+// 6. The frontend: the AppHost materializes the same public contract the deployment pipeline writes.
 var frontend = builder.AddDotnetProject("frontend", FrontendProject)
     .WithHttpHealthCheck("/appsettings.json")
     .WithReference(api)

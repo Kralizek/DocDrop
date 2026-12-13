@@ -53,13 +53,6 @@ public sealed class CorsOptions
     public string[] AllowedOrigins { get; set; } = [];
 }
 
-public sealed class DatabaseOptions
-{
-    public const string SectionName = "Database";
-
-    public bool ApplySchemaOnStartup { get; set; }
-}
-
 /// <summary>
 /// Share links are an optional capability. Its settings are validated when the capability is used,
 /// not at startup, so an environment without a signing key still starts and serves uploads.
