@@ -71,7 +71,7 @@ consumer-specific contract delivered in whatever way suits that consumer best.
 | Authority | Owns | Examples |
 | --- | --- | --- |
 | Code | Defaults | URL lifetimes, allowed content types, refresh intervals ([`ApiDefaults.cs`](src/DocDrop.Api/Configuration/ApiDefaults.cs), [object configuration provider](https://github.com/Kralizek/ObjectConfigurationExtensions)) |
-| Terraform | Infrastructure-derived values and environment decisions | Bucket names, Cognito identifiers, the upload limit, feature flags |
+| Terraform | Infrastructure-derived values, environment decisions and generated credentials | Bucket names, Cognito identifiers, the upload limit, feature flags, the database password ([`database.tf`](infra/environment/database.tf)) |
 | 1Password | Externally issued credentials | The document scanner API key ([`secrets.tf`](infra/environment/secrets.tf)) |
 | Secrets Manager (independent lifecycle) | Rotated secrets | Share-link signing keys ([`scripts/rotate-signing-key.sh`](scripts/rotate-signing-key.sh)) |
 
@@ -84,15 +84,16 @@ flowchart TB
 
     tf -- "/docdrop/{env}/api/*" --> ssm_api[(SSM: api outlet)]
     tf -- "/docdrop/{env}/apphost/*" --> ssm_dev[(SSM: apphost outlet)]
-    tf -- "environment variables" --> lambda_env[Lambda configuration]
+    tf -- "connection string" --> ssm_secure[(SSM SecureString)]
+    tf -- "environment variables, connection string, scanner key" --> lambda_env[Lambda configuration]
     tf -- "GitHub environment variables" --> gha[GitHub Actions]
-    op --> tf
-    tf -- "secret values (write-only)" --> sm
+    op -- "scanner key" --> tf
+    tf -- "signing-key seed (write-only)" --> sm
 
     ssm_api -- "read at startup" --> api[ECS API]
+    ssm_secure -- "ECS secrets, at task start" --> api
     sm -- "known secret, refreshed" --> api
     lambda_env --> fn[Lambda processor]
-    sm -- "known secrets at cold start" --> fn
     gha -- "FRONTEND_APPSETTINGS" --> browser[Browser appsettings.json]
     ssm_dev -- "after AWS SSO" --> apphost[Aspire AppHost]
     apphost -- "env vars + appsettings.json" --> local[Local API, processor, frontend]
@@ -102,8 +103,8 @@ flowchart TB
 
 | Consumer | Outlet | Delivery |
 | --- | --- | --- |
-| ECS API | `module "api_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | Individual hierarchical SSM parameters, read once at startup. Bootstrap variables select the application, the infrastructure environment and whether to read SSM. ECS injects the database connection string from Secrets Manager. |
-| Lambda processor | `processor_environment` in [`processor.tf`](infra/environment/processor.tf) | Plain environment variables, so a cold start makes no SSM call. Secrets are loaded by ARN with the [known-secret provider](https://github.com/Kralizek/AWSSecretsManagerConfigurationExtensions). |
+| ECS API | `module "api_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | Individual hierarchical SSM String parameters, read once at startup. Bootstrap variables select the application, the infrastructure environment and whether to read SSM. The database connection string is a separate SecureString parameter outside the outlet path; ECS injects it as `ConnectionStrings__Documents` through the task definition's `secrets` ([`api.tf`](infra/environment/api.tf)). |
+| Lambda processor | `processor_environment` in [`processor.tf`](infra/environment/processor.tf) | Environment variables, including the connection string and, when enabled, the scanner key. A cold start makes no SSM or Secrets Manager call. |
 | Browser | `frontend_settings` in [`outlets.tf`](infra/environment/outlets.tf) | Published as the `FRONTEND_APPSETTINGS` GitHub environment variable and written to `appsettings.json` at deployment. Public identifiers only. |
 | AppHost (F5) | `module "apphost_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | SSM, read by the AppHost after AWS SSO. Shared state only: identity settings and the upload limit. |
 | Build agents | `build_variables` in [`infra/shared`](infra/shared/main.tf) and `deployment_variables` in [`deployment.tf`](infra/environment/deployment.tf) | Repository and environment variables in GitHub Actions, plus a scoped OIDC role per consumer. |
@@ -144,6 +145,35 @@ Two rules apply throughout:
 
 Configuration is stable for the lifetime of a process. Changes take effect on restart or redeployment.
 The signing key is the only value that refreshes, because it is rotated independently of deployments.
+
+### Sensitive values by lifecycle
+
+How a sensitive value is delivered follows how it changes, not only the fact that it is secret:
+
+| Value | Authority | Changes when | Delivery |
+| --- | --- | --- | --- |
+| Database connection string | Terraform (`random_password.database` and the RDS endpoint) | Terraform changes it | ECS: SSM SecureString, injected at task start. Lambda: environment variable. |
+| Scanner API key (optional) | 1Password | It is reissued in 1Password and Terraform is applied | Lambda environment variable `Scanner__ApiKey` |
+| Share-link signing keys | Secrets Manager, rotated by [`scripts/rotate-signing-key.sh`](scripts/rotate-signing-key.sh) | An operator rotates them, independently of deployments | Known-secret provider with periodic refresh in the API |
+
+The first two never change at runtime, so a runtime lookup would add a dependency, an endpoint and a
+permission without adding a lifecycle. Delivering them at provisioning time has consequences:
+
+- **Authorized reads.** The value is readable by anyone who can read the Lambda function configuration
+  (`lambda:GetFunction`, `GetFunctionConfiguration`, `ListVersionsByFunction` and the console), the SSM
+  parameter, or Terraform state. Lambda and SSM encrypt it at rest; encryption doesn't stop a principal that
+  is allowed to read. The deploy role is such a principal (see [Security](#security)).
+- **Rotation is a configuration change.** A new value reaches the API when ECS starts new tasks, and the
+  processor when Deploy publishes a new Lambda version. Running tasks and the version behind the `live`
+  alias keep the old value until then. Rotating the database password is
+  `terraform apply -replace=random_password.database`, followed by Deploy with the currently deployed SHA.
+  Existing pooled connections survive a password change; new connections from consumers that still hold the
+  old value fail until they are redeployed.
+- **Size.** Lambda limits the whole environment to 4 KB. A precondition on the function fails the plan above
+  that limit; the map is a few hundred bytes today.
+
+Runtime retrieval would mean that the value reaches the function only through its role, and that a refresh
+can happen without a deployment. The signing keys need that; the connection string and scanner key don't.
 
 See [docs/configuration-examples.md](docs/configuration-examples.md) for an index of the configuration
 examples in the source.
@@ -344,13 +374,54 @@ also export `OP_SERVICE_ACCOUNT_TOKEN`. With the default
 
 An apply publishes every outlet:
 
-- the SSM parameters
-- the Lambda environment variables
+- the SSM parameters, including the connection string SecureString
+- the Lambda environment variables, including the connection string and the scanner key
 - the GitHub environment (`development`, `production`, ...) with its deployment variables and the
   `FRONTEND_APPSETTINGS` browser contract
 
 Publish additive settings before the code that needs them is deployed. Do not run Deploy concurrently
 with a Terraform apply: publication across outlets is not atomic.
+
+### Migrating an existing deployment
+
+Earlier revisions kept the connection string and the scanner key in Secrets Manager, and the processor read
+them at cold start. Applying this revision in one step would delete those secrets and their permissions while
+the running ECS revision and the Lambda version behind `live` still need them. The database password must
+also stay the same: Terraform now keeps it in state and cannot read the one it generated before. Roll out in
+this order (no live infrastructure has been migrated with these steps):
+
+1. **Adopt the current password** so that nothing rotates. The import reads it from the old secret:
+
+   ```bash
+   password=$(aws secretsmanager get-secret-value --secret-id "docdrop/<env>/database" \
+     --query SecretString --output text | jq -r .Documents | sed -E 's/.*;Password=([^;]*);.*/\1/')
+   terraform import -var-file=environments/<env>.tfvars random_password.database "$password"
+   unset password
+   ```
+
+   The value is briefly visible to other processes on that machine as a command-line argument. Remove
+   `database_password_version` from your variables file; it no longer exists.
+2. **Publish the new delivery, keep the old one.** Apply only the new parameter and execution-role grant, the
+   task definition template, the Lambda configuration and the deployment variables:
+
+   ```bash
+   terraform apply -var-file=environments/<env>.tfvars \
+     -target=aws_iam_role_policy.api_execution_connection_string \
+     -target=github_actions_environment_variable.deployment
+   ```
+
+   The plan should create the SSM parameter and the grant, replace the task definition template, update the
+   function configuration, and update the RDS instance's `password` attribute to the value it already has. It
+   must not destroy any Secrets Manager resource or change `aws_iam_role_policy.processor`. Running tasks and
+   the `live` version keep using Secrets Manager.
+3. **Switch the consumers.** Run Deploy with a SHA built from this revision. ECS starts tasks from the new
+   template, which injects the SSM parameter; the processor publishes a version whose code and configuration
+   no longer use Secrets Manager.
+4. **Remove the old delivery.** Run a full `terraform apply`. It deletes the database and scanner secrets
+   (scheduled with the default recovery window), their IAM grants and the Secrets Manager VPC endpoint. The
+   signing-key secret is untouched.
+
+Rolling back after step 4 to code that reads Secrets Manager needs the old Terraform revision applied first.
 
 The Cognito pool is admin-created-user only. Create a user in the target pool before trying hosted sign-in.
 For users of the shared Development pool, attach the AppHost outlet read policy to their SSO permission
@@ -387,8 +458,10 @@ flowchart LR
     mutable assets with `no-cache` (the HTML shell last). It waits for the CloudFront invalidation.
 - **Promote** by running Deploy with another environment and the same SHA.
 - **Redeploy after an infrastructure-only change** by running Deploy with the currently deployed SHA. ECS
-  picks up the new task definition template, Lambda publishes when its configuration changed, and
-  the frontend gets the new public settings, all from the existing artifacts.
+  picks up the new task definition template, Lambda publishes when its configuration changed (including a
+  new connection string or scanner key), and the frontend gets the new public settings, all from the
+  existing artifacts. The workflow narrows every Lambda response with `--query` or `jq`, so it never prints
+  the function's environment.
 
 To rotate the signing key independently, an operator with access to that secret can use
 [`scripts/rotate-signing-key.sh`](scripts/rotate-signing-key.sh) with the environment name and usual AWS CLI
@@ -407,13 +480,22 @@ one previous key; leave time for the maximum link lifetime and provider refresh 
   rejects fields outside the public contract. A public identifier doesn't grant access to anything: the API
   authorizes every request.
 - **Scoped identities.** Each consumer reads only its own outlet: the API task role is limited to
-  `/docdrop/{env}/api/*`, and developers to `/docdrop/{env}/apphost/*`. The processor reads only the
-  secrets it knows by ARN. The build role can only push artifacts. Each environment's deploy role can be
-  assumed only from that GitHub environment, and it can't read state or application secrets.
+  `/docdrop/{env}/api/*`, and developers to `/docdrop/{env}/apphost/*`. The API execution role can read one
+  SecureString parameter, the connection string, to inject it; the task role cannot read it. The processor
+  has no SSM or Secrets Manager permissions. The build role can only push artifacts. Each environment's deploy
+  role can be assumed only from that GitHub environment, and it can't read state, SSM parameters or the
+  signing keys.
+- **Lambda configuration and deployment identities are sensitive assets.** The processor's environment
+  holds the connection string and, when enabled, the scanner key. Every principal that can read the function
+  configuration can read them, including the deploy role, which needs `lambda:GetFunction` and
+  `lambda:ListVersionsByFunction` to publish versions. Treat access to that role and to the GitHub
+  environment that can assume it accordingly.
 - **Terraform state is a sensitive asset.** Store it in an encrypted bucket with strict access controls.
-  Encryption at rest doesn't protect against reads by anyone who has access. Database and signing-key values
-  use ephemeral resources and write-only attributes, so they never enter state. The 1Password data source does
-  enter state.
+  Encryption at rest doesn't protect against reads by anyone who has access. The database password, the
+  connection string (in the SSM parameter and the Lambda configuration) and the 1Password scanner key are in
+  state. The signing-key seed uses an ephemeral resource and a write-only attribute, so it never enters state.
+- **No secrets in public outputs.** The browser settings, the GitHub variables, Terraform outputs and the CI
+  artifacts contain no credentials; contract and security tests check the outlets and Terraform files.
 - **Precedence is not a security boundary.** Anyone who can set environment variables on a process can
   override its configuration.
 - No secrets are committed. A [test](tests/DocDrop.Infrastructure.Tests/SecurityTests.cs) scans the
@@ -426,7 +508,7 @@ Local runs and CI checks validated the following. Nothing has been deployed to A
 | Area | How it was validated |
 | --- | --- |
 | .NET build | `dotnet build DocDrop.slnx -c Release`: no warnings (warnings are errors) |
-| Unit and integration tests | `dotnet test DocDrop.slnx -c Release --no-build --filter 'TestCategory!=EndToEnd'`: configuration precedence, infrastructure environment selection, ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts, IAM scoping and committed credentials |
+| Unit and integration tests | `dotnet test DocDrop.slnx -c Release --no-build --filter 'TestCategory!=EndToEnd'`: configuration precedence, infrastructure environment selection, ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts, sensitive-value delivery (SecureString outside the outlets, direct Lambda environment, Secrets Manager for signing keys only), IAM scoping and committed credentials |
 | Terraform | `terraform fmt -check -recursive` and `terraform validate` for `infra/shared` and `infra/environment` (provider schemas checked, no plan or apply) |
 | Workflows | `actionlint` |
 | Browser flow | `pwsh -NoProfile -File scripts/test-browser.ps1 -NoBuild`: Playwright against Floci S3, SQS and Cognito, Aspire's Lambda emulator and PostgreSQL. See [Browser tests](#browser-tests) for the exercised flow. |
@@ -434,8 +516,8 @@ Local runs and CI checks validated the following. Nothing has been deployed to A
 | Packaging | API container image built with `PublishContainer`. With complete configuration it starts and serves `/api/health`; with a missing essential setting it fails at startup. The processor publishes as a `linux-x64` framework-dependent package. |
 
 Not validated: provisioning and deployment to AWS, SSM retrieval with a real SSO session, sign-in against a
-real Cognito user pool, the CloudFront VPC origin, ECS secret injection, Lambda version and alias behavior, and the
-1Password provider with a real account. The code and configuration for these follow the AWS and provider
+real Cognito user pool, the CloudFront VPC origin, ECS injection of the SecureString parameter, Lambda version and
+alias behavior, the migration steps for existing deployments, and the 1Password provider with a real account. The code and configuration for these follow the AWS and provider
 documentation, but treat them as untested until you apply them in your own account. There are no performance
 claims.
 
@@ -449,6 +531,8 @@ claims.
 - API tasks run in public subnets with public IPs to avoid a NAT gateway. Their security group only accepts
   traffic from the load balancer.
 - Changing a value across several outlets is not atomic.
+- Rotating the database password or the scanner key needs a Terraform apply and a Deploy. There is no
+  automatic rotation for them, and none for the signing keys beyond the operator script.
 - The database schema is created at startup (`Database:ApplySchemaOnStartup`). There are no migrations.
 - Local Lambda emulation (`Aspire.Hosting.AWS`) is marked preview.
 - The deployment is not atomic across components. Fingerprinted frontend assets are retained and may require

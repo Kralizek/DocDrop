@@ -1,6 +1,7 @@
 # A small two-AZ network. ECS tasks run in public subnets with public IPs (no NAT gateway) and accept
 # traffic only from the internal load balancer. The database and the Lambda function live in private
-# subnets; the function reaches S3 and Secrets Manager through VPC endpoints.
+# subnets; the function reaches S3 through a gateway endpoint. Its configuration, secrets included, is in
+# its environment, so it needs no other AWS endpoint.
 
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
@@ -65,27 +66,4 @@ resource "aws_vpc_endpoint" "s3" {
   service_name      = "com.amazonaws.${local.region}.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.private.id]
-}
-
-resource "aws_security_group" "endpoints" {
-  name        = "${local.name}-endpoints"
-  description = "Interface VPC endpoints"
-  vpc_id      = aws_vpc.main.id
-}
-
-resource "aws_vpc_security_group_ingress_rule" "endpoints_from_processor" {
-  security_group_id            = aws_security_group.endpoints.id
-  referenced_security_group_id = aws_security_group.processor.id
-  ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
-}
-
-resource "aws_vpc_endpoint" "secretsmanager" {
-  vpc_id              = aws_vpc.main.id
-  service_name        = "com.amazonaws.${local.region}.secretsmanager"
-  vpc_endpoint_type   = "Interface"
-  subnet_ids          = aws_subnet.private[*].id
-  security_group_ids  = [aws_security_group.endpoints.id]
-  private_dns_enabled = true
 }

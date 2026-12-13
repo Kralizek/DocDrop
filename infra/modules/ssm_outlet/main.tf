@@ -2,8 +2,9 @@
 # /{application}/{environment}/{consumer}/. Keys use "/" as the hierarchy separator, which the
 # .NET Systems Manager configuration provider turns into ":" (Storage/BucketName -> Storage:BucketName).
 #
-# Only non-secret values belong here. Secrets stay in Secrets Manager; an outlet may publish a
-# secret's identifier, never its value.
+# Only non-secret values belong here: every principal that can read the outlet reads all of it. An outlet
+# may publish a secret's identifier, never its value. Sensitive values are delivered outside outlets,
+# each to the one identity that needs it (see infra/environment/database.tf).
 
 terraform {
   required_version = ">= 1.11"

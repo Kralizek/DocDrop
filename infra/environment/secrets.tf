@@ -26,9 +26,10 @@ resource "aws_secretsmanager_secret_version" "share_link_signing_keys_seed" {
 
 # --- Externally issued credential: the document scanner API key ----------------------------------
 #
-# 1Password is the authority. Terraform copies the value into Secrets Manager so the Lambda function
-# can load it with its own IAM role. When the source is 'none' the scanner stays disabled and no
-# 1Password account is involved.
+# 1Password is the authority. The key changes when it is reissued there, not at runtime, so Terraform
+# delivers it straight into the processor's environment (processor.tf) on the next apply, followed by a
+# Deploy with the same artifact. When the source is 'none' the scanner stays disabled and no 1Password
+# account is involved.
 
 locals {
   scanner_enabled = var.scanner_credentials_source == "onepassword"
@@ -39,21 +40,4 @@ data "onepassword_item" "scanner" {
 
   vault = var.scanner_onepassword_vault
   uuid  = var.scanner_onepassword_item
-}
-
-resource "aws_secretsmanager_secret" "scanner" {
-  count = local.scanner_enabled ? 1 : 0
-
-  name        = "${var.application}/${var.environment}/processor/scanner"
-  description = "Document scanner API key. Source of truth: 1Password."
-}
-
-resource "aws_secretsmanager_secret_version" "scanner" {
-  count = local.scanner_enabled ? 1 : 0
-
-  secret_id = aws_secretsmanager_secret.scanner[0].id
-
-  # The data source already places the value in state (encrypted, access-controlled state bucket: see
-  # README). A regular attribute lets a rotation in 1Password flow through on the next apply.
-  secret_string = jsonencode({ ApiKey = data.onepassword_item.scanner[0].password })
 }
