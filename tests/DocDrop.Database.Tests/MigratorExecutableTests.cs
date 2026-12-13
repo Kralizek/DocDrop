@@ -44,6 +44,22 @@ public class MigratorExecutableTests
         {
             Assert.That(exitCode, Is.Zero, output);
             Assert.That(await Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions.GetPendingMigrationsAsync(context.Database), Is.Empty);
+            Assert.That(output, Does.Not.Contain("fail:"), "a successful migration of an empty database logs no error");
+        });
+    }
+
+    [Test]
+    public async Task It_exits_with_zero_when_there_is_nothing_to_apply()
+    {
+        var database = await PostgresServer.CreateDatabaseAsync();
+        await RunAsync(database);
+
+        var (exitCode, output) = await RunAsync(database);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exitCode, Is.Zero, output);
+            Assert.That(output, Does.Contain("No migrations were applied. The database is already up to date."));
         });
     }
 

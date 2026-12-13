@@ -3,8 +3,8 @@
 # Terraform generates the password and is the only authority for it. The connection string changes only
 # when Terraform changes it (a new password or a new endpoint), so it is delivered at provisioning time,
 # not looked up at runtime:
-#   - ECS injects it from an SSM SecureString parameter outside the API outlet, into the API (api.tf)
-#     and into the one-off data migrator task (migrator.tf);
+#   - it is published as a sensitive setting of the API outlet (outlets.tf), a SecureString that ECS
+#     injects into the API (api.tf) and into the one-off data migrator task (migrator.tf);
 #   - the Lambda function receives it as an environment variable (processor.tf).
 # Both copies are in Terraform state and in the consumers' configuration: see README, Security.
 #
@@ -16,12 +16,6 @@
 resource "random_password" "database" {
   length  = 40
   special = false
-
-  lifecycle {
-    # Import (adopting a password from an earlier revision, see README) records the provider default
-    # special = true. Ignoring it avoids replacing the adopted password; new passwords use the value above.
-    ignore_changes = [special]
-  }
 }
 
 resource "aws_db_subnet_group" "main" {
@@ -85,14 +79,4 @@ resource "aws_db_instance" "main" {
 
 locals {
   database_connection_string = "Host=${aws_db_instance.main.address};Port=${aws_db_instance.main.port};Database=${aws_db_instance.main.db_name};Username=${aws_db_instance.main.username};Password=${random_password.database.result};SSL Mode=Require"
-}
-
-# Outside the API outlet path (/{application}/{environment}/api/): the API reads its outlet by path, and
-# this value must reach it only through the task definition's secrets. Encrypted with the AWS managed
-# key for SSM (aws/ssm), so the execution role needs no KMS permission.
-resource "aws_ssm_parameter" "database_connection_string" {
-  name        = "/${var.application}/${var.environment}/database/connection-string"
-  description = "Connection string for the documents database. Injected by ECS as ConnectionStrings__Documents (API and migrator)."
-  type        = "SecureString"
-  value       = local.database_connection_string
 }

@@ -2,8 +2,11 @@
 #
 # Each environment has a GitHub environment, a deployment role that only that GitHub environment can
 # assume (OIDC), and a set of environment variables: deployment identifiers plus the public browser
-# settings. The role can deploy existing artifacts to this environment's resources and run the data
-# migrator there. It cannot read Terraform state, application secrets, or any other environment.
+# settings, never a secret. The role can deploy existing artifacts to this environment's resources and run
+# the data migrator there. It has no access to Terraform state or to other environments, and no direct read
+# of SSM parameters or Secrets Manager. It is still privileged over this environment's secrets: it reads
+# the Lambda configuration (connection string, scanner key), and a task definition it registers runs with
+# roles that inject the connection string or read the signing keys. See README, Security.
 
 resource "github_repository_environment" "this" {
   repository  = var.github_repository

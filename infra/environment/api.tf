@@ -29,7 +29,7 @@ data "aws_iam_policy_document" "ecs_tasks_trust" {
   }
 }
 
-# Execution role: used by the ECS agent to pull the image and inject the database connection string.
+# Execution role: used by the ECS agent to pull the image and inject the outlet's sensitive settings.
 resource "aws_iam_role" "api_execution" {
   name               = "${local.name}-api-execution"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
@@ -40,23 +40,16 @@ resource "aws_iam_role_policy_attachment" "api_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-# One SecureString parameter, by ARN. The application (task role) cannot read it; only the agent can,
-# to inject it at task start. The AWS managed key (aws/ssm) needs no kms:Decrypt grant here.
-data "aws_iam_policy_document" "api_execution_connection_string" {
-  statement {
-    sid       = "InjectConnectionString"
-    actions   = ["ssm:GetParameters"]
-    resources = [aws_ssm_parameter.database_connection_string.arn]
-  }
-}
-
-resource "aws_iam_role_policy" "api_execution_connection_string" {
-  name   = "inject-connection-string"
+# The outlet's SecureStrings, each by ARN. Only the agent reads them, to inject them at task start; the
+# application (task role) cannot. With the AWS managed key (aws/ssm) no kms:Decrypt grant is needed.
+resource "aws_iam_role_policy" "api_execution_sensitive_settings" {
+  name   = "inject-sensitive-settings"
   role   = aws_iam_role.api_execution.id
-  policy = data.aws_iam_policy_document.api_execution_connection_string.json
+  policy = module.api_outlet.sensitive_read_policy_json
 }
 
-# Task role: what the application itself may do. It reads its own outlet and nothing else.
+# Task role: what the application itself may do. It reads the ordinary settings of its own outlet, by path,
+# and nothing else in Parameter Store: the sensitive settings are in a sibling namespace, not below that path.
 resource "aws_iam_role" "api_task" {
   name               = "${local.name}-api-task"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
@@ -121,8 +114,9 @@ resource "aws_ecs_task_definition" "api" {
       { name = "InfrastructureEnvironment", value = var.environment },
     ]
 
+    # Sensitive settings of the outlet, injected by ARN. The configuration provider never sees them.
     secrets = [
-      { name = "ConnectionStrings__Documents", valueFrom = aws_ssm_parameter.database_connection_string.arn },
+      { name = "ConnectionStrings__Documents", valueFrom = module.api_outlet.sensitive_parameter_arns["ConnectionStrings/Documents"] },
     ]
 
     logConfiguration = {

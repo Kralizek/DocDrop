@@ -22,10 +22,8 @@ public class DocumentStoreTests
         connectionString = await PostgresServer.CreateDatabaseAsync();
         await using (var context = PostgresServer.CreateContext(connectionString))
         {
-            await new DataMigrator.DatabaseMigrator(
-                context,
-                new DataMigrator.LegacySchemaAdoption(context, Microsoft.Extensions.Logging.Abstractions.NullLogger<DataMigrator.LegacySchemaAdoption>.Instance),
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<DataMigrator.DatabaseMigrator>.Instance).MigrateAsync(CancellationToken.None);
+            await new DataMigrator.DatabaseMigrator(context, Microsoft.Extensions.Logging.Abstractions.NullLogger<DataMigrator.DatabaseMigrator>.Instance)
+                .MigrateAsync(CancellationToken.None);
         }
 
         // The registration the API and the processor use.

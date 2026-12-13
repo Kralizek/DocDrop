@@ -6,7 +6,11 @@
 # outlets (the upload limit, the Cognito identifiers) is fine: the variable or resource stays the
 # single authority. Keys intentionally match the consumers' configuration keys.
 
-# --- ECS API: hierarchical SSM parameters read at startup --------------------------------------
+# --- ECS API: hierarchical SSM parameters --------------------------------------------------------
+#
+# One outlet, two deliveries. The application reads the ordinary settings by path at startup (task role).
+# ECS injects the sensitive ones by ARN at task start (execution role, api.tf), so the application's own
+# role never reads a SecureString. The data migrator references the same connection string (migrator.tf).
 
 module "api_outlet" {
   source = "../modules/ssm_outlet"
@@ -23,6 +27,12 @@ module "api_outlet" {
     "ShareLinks/Enabled"            = tostring(var.share_links_enabled)
     "ShareLinks/SigningKeySecretId" = aws_secretsmanager_secret.share_link_signing_keys.arn
     "ShareLinks/PublicBaseUrl"      = "${local.public_origin}/"
+  }
+
+  # Terraform generates the password (database.tf), so it publishes the connection string like any other
+  # value it owns. Delivered as ConnectionStrings__Documents through the task definition's secrets.
+  sensitive_settings = {
+    "ConnectionStrings/Documents" = local.database_connection_string
   }
 }
 

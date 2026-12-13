@@ -23,7 +23,6 @@ catch (InvalidOperationException exception)
 }
 
 builder.Services.AddDbContext<DocumentsDbContext>(options => options.UseDocumentsDatabase(connectionString));
-builder.Services.AddScoped<LegacySchemaAdoption>();
 builder.Services.AddScoped<DatabaseMigrator>();
 
 using var host = builder.Build();

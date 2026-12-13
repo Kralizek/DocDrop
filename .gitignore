@@ -498,3 +498,6 @@ terraform.tfvars
 environments/*.tfvars
 !*.example
 src/DocDrop.Frontend/wwwroot/local-oidc-configuration.json
+
+# Reusable modules are not roots: no committed provider lock (created by terraform test).
+infra/modules/**/.terraform.lock.hcl

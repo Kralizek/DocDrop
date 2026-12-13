@@ -6,8 +6,9 @@
 # it registers a revision with the migrator image of the commit it deploys and runs it once, in the API's
 # network placement (public subnets with a public IP, so no NAT gateway or interface endpoints are needed).
 #
-# Configuration contract: ConnectionStrings__Documents, injected from the same SecureString as the API's.
-# Nothing else: the migrator reads no outlet and calls no AWS API, so it has no task role.
+# Configuration contract: ConnectionStrings__Documents, injected from the same SecureString the API outlet
+# publishes. Nothing else: the migrator reads no outlet by path, gets no other setting or grant, and calls
+# no AWS API, so it has no task role.
 
 resource "aws_cloudwatch_log_group" "migrator" {
   name              = "/ecs/${local.name}/migrator"
@@ -25,11 +26,40 @@ resource "aws_iam_role_policy_attachment" "migrator_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+locals {
+  migrator_connection_string_arn = module.api_outlet.sensitive_parameter_arns["ConnectionStrings/Documents"]
+}
+
+# That one parameter, not the API outlet's sensitive policy: the API may gain sensitive settings the
+# migrator must not read.
 data "aws_iam_policy_document" "migrator_execution_connection_string" {
   statement {
     sid       = "InjectConnectionString"
     actions   = ["ssm:GetParameters"]
-    resources = [aws_ssm_parameter.database_connection_string.arn]
+    resources = [local.migrator_connection_string_arn]
+  }
+
+  # Only when the outlet uses a customer managed key; the AWS managed key needs no grant.
+  dynamic "statement" {
+    for_each = module.api_outlet.kms_key_arn == null ? [] : [module.api_outlet.kms_key_arn]
+
+    content {
+      sid       = "DecryptConnectionString"
+      actions   = ["kms:Decrypt"]
+      resources = [statement.value]
+
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["ssm.${local.region}.amazonaws.com"]
+      }
+
+      condition {
+        test     = "StringEquals"
+        variable = "kms:EncryptionContext:PARAMETER_ARN"
+        values   = [local.migrator_connection_string_arn]
+      }
+    }
   }
 }
 
@@ -59,7 +89,7 @@ resource "aws_ecs_task_definition" "migrator" {
     essential = true
 
     secrets = [
-      { name = "ConnectionStrings__Documents", valueFrom = aws_ssm_parameter.database_connection_string.arn },
+      { name = "ConnectionStrings__Documents", valueFrom = local.migrator_connection_string_arn },
     ]
 
     logConfiguration = {

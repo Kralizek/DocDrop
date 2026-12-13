@@ -11,40 +11,83 @@ public partial class SecurityTests
     private static string AllTerraform() => string.Join('\n', TerraformFiles().Select(File.ReadAllText));
 
     [Test]
-    public void Parameter_store_access_is_the_outlet_module_plus_one_injected_parameter()
+    public void Parameter_store_access_is_the_outlet_policies_plus_the_migrators_one_parameter()
     {
-        string[] injectors = ["api.tf", "migrator.tf"];
+        var api = Repository.Read("infra", "environment", "api.tf");
 
-        foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal) && !injectors.Any(name => f.EndsWith(name, StringComparison.Ordinal))))
+        foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal) && !f.EndsWith("migrator.tf", StringComparison.Ordinal)))
         {
             Assert.That(File.ReadAllText(file), Does.Not.Contain("\"ssm:"), file);
         }
 
-        // Each ECS execution role reads exactly the connection string parameter, to inject it at task start.
-        foreach (var name in injectors)
+        Assert.Multiple(() =>
         {
-            var grants = SsmStatement().Matches(Repository.Read("infra", "environment", name)).Select(m => (m.Groups["actions"].Value, m.Groups["resources"].Value));
+            // The application reads its ordinary settings by path; the agent injects the sensitive ones by ARN.
+            Assert.That(Repository.Block(api, "resource \"aws_iam_role_policy\" \"api_task_outlet\""), Does.Contain("role   = aws_iam_role.api_task.id").And.Contain("policy = module.api_outlet.read_policy_json"));
+            Assert.That(Repository.Block(api, "resource \"aws_iam_role_policy\" \"api_execution_sensitive_settings\""), Does.Contain("role   = aws_iam_role.api_execution.id").And.Contain("policy = module.api_outlet.sensitive_read_policy_json"));
+            Assert.That(api.Split('\n').Count(line => line.Contains("sensitive_read_policy_json", StringComparison.Ordinal)), Is.EqualTo(1), "only the execution role");
 
-            Assert.That(grants, Is.EqualTo(new[] { ("[\"ssm:GetParameters\"]", "[aws_ssm_parameter.database_connection_string.arn]") }), name);
-        }
+            // The migrator's execution role reads exactly the connection string, not the API outlet's sensitive policy.
+            var grants = SsmStatement().Matches(Repository.Read("infra", "environment", "migrator.tf")).Select(m => (m.Groups["actions"].Value, m.Groups["resources"].Value));
+            Assert.That(grants, Is.EqualTo(new[] { ("[\"ssm:GetParameters\"]", "[local.migrator_connection_string_arn]") }));
+        });
     }
 
     [Test]
-    public void Database_connection_string_is_a_secure_string_outside_every_outlet()
+    public void Database_connection_string_is_a_sensitive_setting_of_the_api_outlet_injected_by_arn()
     {
-        var database = Repository.Read("infra", "environment", "database.tf");
-        var parameter = Repository.Block(database, "resource \"aws_ssm_parameter\" \"database_connection_string\"");
         var api = Repository.Read("infra", "environment", "api.tf");
-        var outlets = Repository.Read("infra", "environment", "outlets.tf");
+        var migrator = Repository.Read("infra", "environment", "migrator.tf");
+        var outlet = Repository.Block(Repository.Read("infra", "environment", "outlets.tf"), "module \"api_outlet\"");
 
         Assert.Multiple(() =>
         {
-            Assert.That(parameter, Does.Contain("type        = \"SecureString\""));
-            Assert.That(parameter, Does.Contain("name        = \"/${var.application}/${var.environment}/database/connection-string\""));
-            Assert.That(parameter, Does.Not.Contain("/api/").And.Not.Contain("/apphost/"));
-            Assert.That(api, Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = aws_ssm_parameter.database_connection_string.arn }"));
-            Assert.That(Repository.Read("infra", "environment", "migrator.tf"), Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = aws_ssm_parameter.database_connection_string.arn }"));
-            Assert.That(outlets, Does.Not.Contain("database_connection_string").And.Not.Contain("random_password"));
+            Assert.That(Repository.Block(outlet, "sensitive_settings = {"), Does.Contain("\"ConnectionStrings/Documents\" = local.database_connection_string"));
+            Assert.That(Repository.Block(outlet, "\n  settings = {"), Does.Not.Contain("database_connection_string"));
+            Assert.That(api, Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = module.api_outlet.sensitive_parameter_arns[\"ConnectionStrings/Documents\"] }"));
+            Assert.That(migrator, Does.Contain("migrator_connection_string_arn = module.api_outlet.sensitive_parameter_arns[\"ConnectionStrings/Documents\"]"));
+            Assert.That(migrator, Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = local.migrator_connection_string_arn }"));
+
+            // Every SSM parameter is published through the outlet module: no standalone parameter resources.
+            foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal)))
+            {
+                Assert.That(File.ReadAllText(file), Does.Not.Contain("resource \"aws_ssm_parameter\""), file);
+            }
+        });
+    }
+
+    [Test]
+    public void Outlet_module_publishes_sensitive_settings_as_secure_strings_in_a_sibling_namespace()
+    {
+        var module = Repository.Read("infra", "modules", "ssm_outlet", "main.tf");
+        var sensitive = Repository.Block(module, "resource \"aws_ssm_parameter\" \"sensitive_setting\"");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(module, Does.Contain("sensitive_path = \"/${var.application}/${var.environment}/secure/${var.consumer}/\""));
+            Assert.That(sensitive, Does.Contain("type   = \"SecureString\"").And.Contain("name   = \"${local.sensitive_path}${each.key}\""));
+            Assert.That(Repository.Block(module, "resource \"aws_ssm_parameter\" \"setting\""), Does.Contain("type  = \"String\""));
+            Assert.That(Repository.Block(module, "data \"aws_iam_policy_document\" \"read\""), Does.Not.Contain("sensitive"), "the ordinary policy never names the sensitive namespace");
+            Assert.That(Repository.Read("infra", "modules", "ssm_outlet", "variables.tf"), Does.Contain("sensitive   = true"));
+        });
+    }
+
+    [Test]
+    public void Sensitive_values_reach_no_terraform_output_and_no_github_variable()
+    {
+        var outputs = string.Join('\n', TerraformFiles().Where(f => f.EndsWith("outputs.tf", StringComparison.Ordinal)).Select(File.ReadAllText));
+        var deployment = Repository.Read("infra", "environment", "deployment.tf");
+        string[] sensitive = ["sensitive_settings", "database_connection_string", "random_password", "onepassword_item", "signing_key_seed", "nonsensitive("];
+
+        Assert.Multiple(() =>
+        {
+            foreach (var name in sensitive)
+            {
+                Assert.That(outputs, Does.Not.Contain(name), "outputs");
+                Assert.That(Repository.Block(deployment, "deployment_variables = {"), Does.Not.Contain(name), "GitHub variables");
+            }
+
+            Assert.That(Repository.Read("infra", "shared", "main.tf"), Does.Not.Contain("nonsensitive("));
         });
     }
 
@@ -69,8 +112,8 @@ public partial class SecurityTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(module, Does.Contain("path = \"/${var.application}/${var.environment}/${var.consumer}/\""));
-            Assert.That(module, Does.Contain("parameter${local.path}*"));
+            Assert.That(module, Does.Contain("path           = \"/${var.application}/${var.environment}/${var.consumer}/\""));
+            Assert.That(module, Does.Contain("${local.parameter_arn_prefix}${local.path}*"));
             Assert.That(module, Does.Not.Contain("parameter/*"));
         });
     }
@@ -108,6 +151,20 @@ public partial class SecurityTests
             Assert.That(run, Does.Contain("variable = \"ecs:cluster\"").And.Contain("values   = [aws_ecs_cluster.main.arn]"));
             Assert.That(Statement("PassTaskRoles"), Does.Contain("aws_iam_role.migrator_execution.arn").And.Contain("ecs-tasks.amazonaws.com"));
             Assert.That(Statement("WatchMigrator"), Does.Contain("task/${aws_ecs_cluster.main.name}/*"));
+        });
+    }
+
+    [Test]
+    public void Migrator_customer_managed_key_decryption_is_limited_to_ssm_and_the_connection_string()
+    {
+        var migrator = Repository.Read("infra", "environment", "migrator.tf");
+        var policy = Repository.Block(migrator, "data \"aws_iam_policy_document\" \"migrator_execution_connection_string\"");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(policy, Does.Contain("actions   = [\"kms:Decrypt\"]").And.Contain("resources = [statement.value]"));
+            Assert.That(policy, Does.Contain("variable = \"kms:ViaService\"").And.Contain("values   = [\"ssm.${local.region}.amazonaws.com\"]"));
+            Assert.That(policy, Does.Contain("variable = \"kms:EncryptionContext:PARAMETER_ARN\"").And.Contain("values   = [local.migrator_connection_string_arn]"));
         });
     }
 

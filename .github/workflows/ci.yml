@@ -90,6 +90,12 @@ jobs:
             terraform -chdir="$root" validate
           done
 
+      # Plan-only module tests: no credentials, no AWS calls (see the test file's provider block).
+      - name: terraform test (ssm_outlet)
+        run: |
+          terraform -chdir=infra/modules/ssm_outlet init -backend=false -input=false
+          terraform -chdir=infra/modules/ssm_outlet test
+
   workflows:
     name: Lint workflows
     runs-on: ubuntu-latest
