@@ -28,6 +28,9 @@
   -->
   <ItemGroup>
     <OpenApi Include="openapi.yaml" ExcludeStatusCodesFromHandlers="401;403" />
+    <!-- Standard RFC 9457 problems: written by ASP.NET Core's IProblemDetailsService (type, title, traceId). -->
+    <MinimalOpenApiType Include="ProblemDetails" ClrType="Microsoft.AspNetCore.Mvc.ProblemDetails" />
+    <MinimalOpenApiType Include="HttpValidationProblemDetails" ClrType="Microsoft.AspNetCore.Http.HttpValidationProblemDetails" />
   </ItemGroup>
 
   <PropertyGroup>

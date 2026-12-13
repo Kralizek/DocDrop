@@ -1,8 +1,6 @@
-using System.Diagnostics;
-
 using DocDrop.Api.Authentication;
-using HttpValidationProblemDetails = DocDrop.Api.Openapi.Contracts.HttpValidationProblemDetails;
-using ProblemDetails = DocDrop.Api.Openapi.Contracts.ProblemDetails;
+
+using Microsoft.AspNetCore.Mvc;
 
 namespace DocDrop.Api.Http;
 
@@ -18,36 +16,9 @@ public sealed class RequestContext(IHttpContextAccessor accessor)
     /// <summary>The Cognito subject of the access token. It is never taken from the request body.</summary>
     public string OwnerId => Http.User.GetOwnerId();
 
-    /// <summary>Problem details with the defaults ASP.NET Core applies (<c>type</c>, <c>title</c>, <c>traceId</c>).</summary>
-    public ProblemDetails Problem(int statusCode, string? detail = null)
-    {
-        var defaults = TypedResults.Problem(detail, statusCode: statusCode).ProblemDetails;
+    /// <summary>A problem for <paramref name="statusCode"/>. ASP.NET Core's problem details service adds <c>type</c>, <c>title</c> and <c>traceId</c>.</summary>
+    public ProblemDetails Problem(int statusCode, string? detail = null) => new() { Status = statusCode, Detail = detail };
 
-        return new ProblemDetails
-        {
-            Type = defaults.Type,
-            Title = defaults.Title,
-            Status = defaults.Status,
-            Detail = defaults.Detail,
-            TraceId = TraceId,
-        };
-    }
-
-    /// <summary>A validation problem with the defaults ASP.NET Core applies, keyed by request member.</summary>
-    public HttpValidationProblemDetails ValidationProblem(IDictionary<string, string[]> errors)
-    {
-        var defaults = TypedResults.ValidationProblem(errors).ProblemDetails;
-
-        return new HttpValidationProblemDetails
-        {
-            Type = defaults.Type,
-            Title = defaults.Title,
-            Status = defaults.Status,
-            Errors = new Dictionary<string, string[]>(defaults.Errors),
-            TraceId = TraceId,
-        };
-    }
-
-    // The same identifier ASP.NET Core's problem details writer adds.
-    private string TraceId => Activity.Current?.Id ?? Http.TraceIdentifier;
+    /// <summary>A validation problem keyed by request member, completed by ASP.NET Core's problem details service.</summary>
+    public HttpValidationProblemDetails ValidationProblem(IDictionary<string, string[]> errors) => new(errors) { Status = StatusCodes.Status400BadRequest };
 }
