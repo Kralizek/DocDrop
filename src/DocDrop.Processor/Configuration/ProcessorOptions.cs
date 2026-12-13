@@ -29,7 +29,7 @@ public sealed class ProcessingOptions
 
 /// <summary>
 /// A third-party document scanner (simulated). Its API key is an externally issued credential:
-/// 1Password is the authority, Terraform copies it into Secrets Manager, the function loads it by identifier.
+/// 1Password is the authority and Terraform delivers it as the Scanner__ApiKey environment variable.
 /// The capability is optional and validated when a document is scanned.
 /// </summary>
 public sealed class ScannerOptions
@@ -37,8 +37,6 @@ public sealed class ScannerOptions
     public const string SectionName = "Scanner";
 
     public bool Enabled { get; set; }
-
-    public string? CredentialsSecretId { get; set; }
 
     public string? ApiKey { get; set; }
 }

@@ -11,12 +11,50 @@ public partial class SecurityTests
     private static string AllTerraform() => string.Join('\n', TerraformFiles().Select(File.ReadAllText));
 
     [Test]
-    public void Only_the_outlet_module_grants_parameter_store_access()
+    public void Parameter_store_access_is_the_outlet_module_plus_one_injected_parameter()
     {
-        foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal)))
+        foreach (var file in TerraformFiles().Where(f => !f.Contains("ssm_outlet", StringComparison.Ordinal) && !f.EndsWith("api.tf", StringComparison.Ordinal)))
         {
             Assert.That(File.ReadAllText(file), Does.Not.Contain("\"ssm:"), file);
         }
+
+        // The ECS execution role reads exactly the connection string parameter, to inject it at task start.
+        var api = Repository.Read("infra", "environment", "api.tf");
+        var grants = SsmStatement().Matches(api).Select(m => (m.Groups["actions"].Value, m.Groups["resources"].Value));
+
+        Assert.That(grants, Is.EqualTo(new[] { ("[\"ssm:GetParameters\"]", "[aws_ssm_parameter.database_connection_string.arn]") }));
+    }
+
+    [Test]
+    public void Database_connection_string_is_a_secure_string_outside_every_outlet()
+    {
+        var database = Repository.Read("infra", "environment", "database.tf");
+        var parameter = Repository.Block(database, "resource \"aws_ssm_parameter\" \"database_connection_string\"");
+        var api = Repository.Read("infra", "environment", "api.tf");
+        var outlets = Repository.Read("infra", "environment", "outlets.tf");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parameter, Does.Contain("type        = \"SecureString\""));
+            Assert.That(parameter, Does.Contain("name        = \"/${var.application}/${var.environment}/database/connection-string\""));
+            Assert.That(parameter, Does.Not.Contain("/api/").And.Not.Contain("/apphost/"));
+            Assert.That(api, Does.Contain("{ name = \"ConnectionStrings__Documents\", valueFrom = aws_ssm_parameter.database_connection_string.arn }"));
+            Assert.That(outlets, Does.Not.Contain("database_connection_string").And.Not.Contain("random_password"));
+        });
+    }
+
+    [Test]
+    public void Secrets_manager_holds_only_the_independently_rotated_signing_keys()
+    {
+        var secrets = SecretResource().Matches(AllTerraform()).Select(m => m.Groups["name"].Value);
+        var grants = SecretsManagerStatement().Matches(AllTerraform()).Select(m => m.Groups["resources"].Value);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(secrets, Is.EqualTo(new[] { "share_link_signing_keys" }));
+            Assert.That(grants, Is.EqualTo(new[] { "[aws_secretsmanager_secret.share_link_signing_keys.arn]" }));
+            Assert.That(AllTerraform(), Does.Not.Contain("com.amazonaws.${local.region}.secretsmanager"), "no Secrets Manager endpoint for the processor");
+        });
     }
 
     [Test]
@@ -67,16 +105,15 @@ public partial class SecurityTests
     }
 
     [Test]
-    public void Database_password_never_enters_terraform_state()
+    public void Signing_key_seed_never_enters_terraform_state()
     {
-        var database = Repository.Read("infra", "environment", "database.tf");
+        var secrets = Repository.Read("infra", "environment", "secrets.tf");
 
         Assert.Multiple(() =>
         {
-            Assert.That(database, Does.Contain("ephemeral \"random_password\""));
-            Assert.That(database, Does.Contain("password_wo "));
-            Assert.That(database, Does.Contain("secret_string_wo "));
-            Assert.That(database, Does.Not.Match(@"\n\s*password\s*="));
+            Assert.That(secrets, Does.Contain("ephemeral \"random_bytes\" \"signing_key_seed\""));
+            Assert.That(secrets, Does.Contain("secret_string_wo "));
+            Assert.That(secrets, Does.Not.Match(@"\n\s*secret_string\s*="));
         });
     }
 
@@ -94,6 +131,15 @@ public partial class SecurityTests
 
     [GeneratedRegex("""actions\s*=\s*(?<actions>\[[^\]]*\])\s*\n\s*resources\s*=\s*\["\*"\]""")]
     private static partial Regex WildcardStatement();
+
+    [GeneratedRegex("""actions\s*=\s*(?<actions>\["ssm:[^\]]*\])\s*\n\s*resources\s*=\s*(?<resources>\[[^\]]*\])""")]
+    private static partial Regex SsmStatement();
+
+    [GeneratedRegex("""actions\s*=\s*\["secretsmanager:[^\]]*\]\s*\n\s*resources\s*=\s*(?<resources>\[[^\]]*\])""")]
+    private static partial Regex SecretsManagerStatement();
+
+    [GeneratedRegex(@"resource\s+""aws_secretsmanager_secret""\s+""(?<name>[a-z_]+)""")]
+    private static partial Regex SecretResource();
 
     [GeneratedRegex(@"[\\/](\.git|bin|obj|\.terraform|node_modules|TestResults)[\\/]")]
     private static partial Regex IgnoredPath();

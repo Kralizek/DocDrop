@@ -11,8 +11,6 @@
 
   <ItemGroup>
     <PackageReference Include="AWSSDK.S3" />
-    <PackageReference Include="AWSSDK.SecretsManager" />
-    <PackageReference Include="Kralizek.Extensions.Configuration.AWSSecretsManager" />
     <PackageReference Include="Kralizek.Extensions.Configuration.Objects" />
     <PackageReference Include="Kralizek.Lambda.Template.S3" />
     <PackageReference Include="Kralizek.Lambda.Template.Sqs" />

@@ -50,50 +50,36 @@ public class ProcessorConfigurationTests
     }
 
     [Test]
-    public void Composition_survives_secret_identifiers_being_read_before_the_final_build()
+    public void Terraform_injected_credentials_bind_from_environment_variables()
     {
-        // Regression: the object provider's source can only be loaded once, so composing must not
-        // build the same builder twice. Found by running the function in the Aspire Lambda emulator.
-        Set("Scanner__Enabled", "false");
+        Set("ConnectionStrings__Documents", "Host=database.internal;Password=from-terraform");
+        Set("Scanner__Enabled", "true");
+        Set("Scanner__ApiKey", "from-1password");
 
-        Assert.That(() => new ConfigurationBuilder().AddProcessorConfiguration().Build(), Throws.Nothing);
+        var configuration = new ConfigurationBuilder().AddProcessorConfiguration().Build();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(configuration.GetConnectionString("Documents"), Is.EqualTo("Host=database.internal;Password=from-terraform"));
+            Assert.That(configuration.GetValue<bool>("Scanner:Enabled"), Is.True);
+            Assert.That(configuration["Scanner:ApiKey"], Is.EqualTo("from-1password"));
+        });
     }
 
     [Test]
-    public void No_secret_is_fetched_without_an_identifier()
+    public void Composition_registers_no_runtime_secret_or_parameter_provider()
     {
-        // A connection string delivered directly (as the AppHost does) needs no Secrets Manager call.
-        Set("ConnectionStrings__Documents", "Host=localhost");
-
-        var builder = new ConfigurationBuilder().AddProcessorConfiguration();
-
-        Assert.That(builder.Sources.Select(s => s.GetType().Name), Has.None.Contains("SecretsManager"));
-    }
-
-    [Test]
-    public void Scanner_secret_is_not_fetched_while_the_scanner_is_disabled()
-    {
-        Set("Scanner__Enabled", "false");
-        Set("Scanner__CredentialsSecretId", "arn:aws:secretsmanager:eu-north-1:123456789012:secret:scanner");
-
-        var builder = new ConfigurationBuilder().AddProcessorConfiguration();
-
-        Assert.That(builder.Sources.Select(s => s.GetType().Name), Has.None.Contains("SecretsManager"));
-    }
-
-    [Test]
-    public void Known_secrets_are_registered_by_identifier_and_followed_by_environment_variables()
-    {
+        // Even with settings that once selected secret lookups, initialization reads nothing remotely.
         Set("Database__CredentialsSecretId", "arn:aws:secretsmanager:eu-north-1:123456789012:secret:database");
         Set("Scanner__Enabled", "true");
         Set("Scanner__CredentialsSecretId", "arn:aws:secretsmanager:eu-north-1:123456789012:secret:scanner");
 
-        var builder = new ConfigurationBuilder().AddProcessorConfiguration();
-        var sources = builder.Sources.Select(s => s.GetType().Name).ToList();
+        var sources = new ConfigurationBuilder().AddProcessorConfiguration().Sources.Select(s => s.GetType().Name).ToList();
 
         Assert.Multiple(() =>
         {
-            Assert.That(sources.Count(name => name.Contains("SecretsManager", StringComparison.Ordinal)), Is.EqualTo(2));
+            Assert.That(sources, Has.Count.EqualTo(2), string.Join(", ", sources));
+            Assert.That(sources, Has.None.Contains("SecretsManager").And.None.Contains("SystemsManager"));
             Assert.That(sources[^1], Does.Contain("EnvironmentVariables"), "environment variables keep the highest precedence");
         });
     }

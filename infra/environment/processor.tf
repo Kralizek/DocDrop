@@ -2,8 +2,9 @@
 #
 # Terraform owns its configuration (environment variables, role, VPC, event source). CI owns its code:
 # it uploads the package of a commit and publishes a version, then points the "live" alias at it.
-# A published version snapshots code AND configuration, so after a configuration-only change here,
-# run the deployment workflow again with the same artifact to publish a version that includes it.
+# A published version snapshots code AND configuration, so after a configuration-only change here
+# (including a new database password or scanner key), run the deployment workflow again with the same
+# artifact to publish a version that includes it. Until then, the alias keeps serving the old values.
 
 resource "aws_cloudwatch_log_group" "processor" {
   name              = "/aws/lambda/${local.name}-processor"
@@ -43,12 +44,7 @@ data "aws_iam_policy_document" "processor" {
     resources = ["${aws_s3_bucket.uploads.arn}/uploads/*"]
   }
 
-  # Known secrets only, by ARN. No ListSecrets, no SSM.
-  statement {
-    sid       = "ReadKnownSecrets"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = concat([aws_secretsmanager_secret.database.arn], aws_secretsmanager_secret.scanner[*].arn)
-  }
+  # No SSM and no Secrets Manager: all configuration, secrets included, arrives in the environment.
 }
 
 resource "aws_iam_role_policy" "processor" {
@@ -65,7 +61,7 @@ resource "aws_security_group" "processor" {
 
 resource "aws_vpc_security_group_egress_rule" "processor_https" {
   security_group_id = aws_security_group.processor.id
-  cidr_ipv4         = "0.0.0.0/0" # VPC endpoints (S3 gateway, Secrets Manager interface)
+  cidr_ipv4         = "0.0.0.0/0" # S3 through the gateway endpoint; the private subnets have no other route
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
@@ -91,16 +87,17 @@ data "archive_file" "processor_placeholder" {
 }
 
 locals {
-  # The processor outlet: ordinary settings delivered straight into the environment. No SSM call at
-  # cold start; secrets are referenced by identifier and loaded with the function's own role.
+  # The processor outlet: everything is delivered straight into the environment, so a cold start makes
+  # no SSM or Secrets Manager call. The connection string and the scanner key change only through
+  # provisioning (a Terraform-generated password, a key reissued in 1Password), never independently.
   processor_environment = merge(
     {
       Storage__BucketName              = aws_s3_bucket.uploads.bucket
       Processing__MaxDocumentSizeBytes = tostring(var.max_document_size_bytes)
-      Database__CredentialsSecretId    = aws_secretsmanager_secret.database.arn
+      ConnectionStrings__Documents     = local.database_connection_string
       Scanner__Enabled                 = tostring(local.scanner_enabled)
     },
-    local.scanner_enabled ? { Scanner__CredentialsSecretId = aws_secretsmanager_secret.scanner[0].arn } : {},
+    local.scanner_enabled ? { Scanner__ApiKey = data.onepassword_item.scanner[0].password } : {},
   )
 }
 
@@ -113,11 +110,13 @@ resource "aws_lambda_function" "processor" {
   timeout       = 30
   architectures = ["x86_64"]
 
-  depends_on = [aws_iam_role_policy_attachment.processor_vpc, aws_iam_role_policy.processor]
+  # Creating the function only needs the VPC permissions; the event source mapping needs the rest.
+  depends_on = [aws_iam_role_policy_attachment.processor_vpc]
 
   filename = data.archive_file.processor_placeholder.output_path
 
   environment {
+    # Lambda limits the environment to 4 KB in total; this map is a few hundred bytes.
     variables = local.processor_environment
   }
 
@@ -134,6 +133,12 @@ resource "aws_lambda_function" "processor" {
   lifecycle {
     # Code belongs to CI.
     ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]
+
+    precondition {
+      # A conservative over-estimate of Lambda's 4 KB limit on keys and values together.
+      condition     = nonsensitive(length(jsonencode(local.processor_environment)) <= 4096)
+      error_message = "The processor environment exceeds the 4 KB Lambda limit."
+    }
   }
 }
 
@@ -154,4 +159,7 @@ resource "aws_lambda_event_source_mapping" "processor" {
   batch_size                         = 10
   maximum_batching_window_in_seconds = 1
   function_response_types            = ["ReportBatchItemFailures"]
+
+  # Creating the mapping checks that the function's role can consume the queue.
+  depends_on = [aws_iam_role_policy.processor]
 }

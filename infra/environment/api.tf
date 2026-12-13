@@ -29,7 +29,7 @@ data "aws_iam_policy_document" "ecs_tasks_trust" {
   }
 }
 
-# Execution role: used by the ECS agent to pull the image and inject the database secret.
+# Execution role: used by the ECS agent to pull the image and inject the database connection string.
 resource "aws_iam_role" "api_execution" {
   name               = "${local.name}-api-execution"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
@@ -40,16 +40,20 @@ resource "aws_iam_role_policy_attachment" "api_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-data "aws_iam_policy_document" "api_execution_secrets" {
+# One SecureString parameter, by ARN. The application (task role) cannot read it; only the agent can,
+# to inject it at task start. The AWS managed key (aws/ssm) needs no kms:Decrypt grant here.
+data "aws_iam_policy_document" "api_execution_connection_string" {
   statement {
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.database.arn]
+    sid       = "InjectConnectionString"
+    actions   = ["ssm:GetParameters"]
+    resources = [aws_ssm_parameter.database_connection_string.arn]
   }
 }
 
-resource "aws_iam_role_policy" "api_execution_secrets" {
+resource "aws_iam_role_policy" "api_execution_connection_string" {
+  name   = "inject-connection-string"
   role   = aws_iam_role.api_execution.id
-  policy = data.aws_iam_policy_document.api_execution_secrets.json
+  policy = data.aws_iam_policy_document.api_execution_connection_string.json
 }
 
 # Task role: what the application itself may do. It reads its own outlet and nothing else.
@@ -118,7 +122,7 @@ resource "aws_ecs_task_definition" "api" {
     ]
 
     secrets = [
-      { name = "ConnectionStrings__Documents", valueFrom = "${aws_secretsmanager_secret.database.arn}:Documents::" },
+      { name = "ConnectionStrings__Documents", valueFrom = aws_ssm_parameter.database_connection_string.arn },
     ]
 
     logConfiguration = {
@@ -174,7 +178,7 @@ resource "aws_vpc_security_group_ingress_rule" "api_from_alb" {
   to_port                      = 8080
 }
 
-# Tasks call AWS APIs (SSM, Secrets Manager, ECR, CloudWatch) over the internet gateway and the database inside the VPC.
+# Tasks call AWS APIs (SSM, Secrets Manager for the signing keys, ECR, CloudWatch) over the internet gateway and the database inside the VPC.
 resource "aws_vpc_security_group_egress_rule" "api_https" {
   security_group_id = aws_security_group.api.id
   cidr_ipv4         = "0.0.0.0/0"

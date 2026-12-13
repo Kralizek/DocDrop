@@ -106,12 +106,6 @@ variable "database_instance_class" {
   default = "db.t4g.micro"
 }
 
-variable "database_password_version" {
-  description = "Bump to generate and write a new database password (write-only; never stored in state)."
-  type        = number
-  default     = 1
-}
-
 variable "vpc_cidr" {
   type    = string
   default = "10.40.0.0/16"

@@ -58,7 +58,7 @@ public class OutletContractTests
     {
         var processor = Repository.Read("infra", "environment", "processor.tf");
         var variables = Repository.MapKeys(Repository.Block(processor, "processor_environment = merge("))
-            .Concat(["Scanner__CredentialsSecretId"])
+            .Concat(["Scanner__ApiKey"]) // the conditional map merged when the scanner is enabled
             .Select(key => key.Replace("__", ":", StringComparison.Ordinal));
 
         string[] processorKeys =
@@ -66,10 +66,26 @@ public class OutletContractTests
             .. Repository.BindableKeys(typeof(ProcessorStorageOptions), ProcessorStorageOptions.SectionName),
             .. Repository.BindableKeys(typeof(ProcessingOptions), ProcessingOptions.SectionName),
             .. Repository.BindableKeys(typeof(ScannerOptions), ScannerOptions.SectionName),
-            "Database:CredentialsSecretId", // read by ProcessorConfiguration to load the connection string
+            "ConnectionStrings:Documents", // read by Function through GetConnectionString("Documents")
         ];
 
         Assert.That(variables, Is.SubsetOf(processorKeys));
+    }
+
+    [Test]
+    public void Processor_receives_its_credentials_directly_and_retrieves_nothing_at_runtime()
+    {
+        var processor = Repository.Read("infra", "environment", "processor.tf");
+        var environment = Repository.Block(processor, "locals {");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(environment, Does.Contain("ConnectionStrings__Documents     = local.database_connection_string"));
+            Assert.That(environment, Does.Contain("{ Scanner__ApiKey = data.onepassword_item.scanner[0].password }"));
+            Assert.That(environment, Does.Not.Contain("SecretId"));
+            Assert.That(processor, Does.Not.Contain("secretsmanager:"));
+            Assert.That(processor, Does.Not.Contain("ssm:"));
+        });
     }
 
     [Test]
