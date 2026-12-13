@@ -2,6 +2,10 @@
   <ItemGroup>
     <PackageReference Include="FakeItEasy" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.OpenApi.YamlReader" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\DocDrop.Api\openapi.yaml" Link="openapi.yaml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\DocDrop.Api\DocDrop.Api.csproj" />

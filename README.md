@@ -11,6 +11,7 @@ developer's F5 and the build agents. Nobody copies values by hand along the way.
 > The repository stands on its own; the article explains the reasoning in more depth.
 
 - [Architecture](#architecture)
+- [HTTP API contract](#http-api-contract)
 - [Configuration ownership and outlets](#configuration-ownership-and-outlets)
 - [Repository layout](#repository-layout)
 - [Prerequisites](#prerequisites)
@@ -62,6 +63,18 @@ The flow:
 
 Share links are an optional capability. They are signed with a key from Secrets Manager that is rotated
 independently, and they show how a single secret can refresh while everything else stays stable.
+
+## HTTP API contract
+
+The API is contract-first. [`src/DocDrop.Api/openapi.yaml`](src/DocDrop.Api/openapi.yaml) is the
+authoritative OpenAPI 3.1 description of its routes, payloads, status codes and security requirements.
+[MinimalOpenAPI](https://github.com/Kralizek/MinimalOpenApi) generates the request and response types,
+handler base classes and endpoint mapping from it during `dotnet build`; the handlers in `src/DocDrop.Api`
+implement them. Nothing generated is committed.
+
+[`docs/api-contract.md`](docs/api-contract.md) covers the build workflow, where the handlers live, how
+security requirements map to authorization, how to change the API, and the generator limitations and
+workarounds.
 
 ## Configuration ownership and outlets
 
@@ -182,7 +195,7 @@ examples in the source.
 
 ```text
 src/
-  DocDrop.Api/          ASP.NET Core minimal API (ECS)
+  DocDrop.Api/          ASP.NET Core minimal API (ECS), generated from openapi.yaml
   DocDrop.Processor/    SQS-triggered Lambda function (Lambda Sharp Template)
   DocDrop.Frontend/     Blazor WebAssembly (S3 + CloudFront)
   DocDrop.Documents/    Document model and PostgreSQL store shared by the API and the processor
@@ -195,7 +208,7 @@ infra/
   environment/          One provisioned environment (development, production, ...)
 .github/workflows/      CI (build once, publish artifacts) and Deploy (promote / redeploy)
 scripts/                Browser test runner, SSM reproduction, signing-key rotation
-docs/                   Configuration examples and SSM reproduction instructions
+docs/                   API contract workflow, configuration examples, SSM reproduction instructions
 ```
 
 The .NET build uses central package management ([`Directory.Packages.props`](Directory.Packages.props)) and
@@ -206,7 +219,7 @@ analyzers, and warnings treated as errors.
 
 To build and test:
 
-- .NET SDK 10.0.100 or later (see [`global.json`](global.json))
+- .NET SDK 10.0.400 or later (see [`global.json`](global.json)); MinimalOpenAPI needs it for two-phase generation
 
 To run locally (F5), you also need:
 
@@ -507,7 +520,8 @@ Local runs and CI checks validated the following. Nothing has been deployed to A
 
 | Area | How it was validated |
 | --- | --- |
-| .NET build | `dotnet build DocDrop.slnx -c Release`: no warnings (warnings are errors) |
+| .NET build | `dotnet build DocDrop.slnx -c Release`: no warnings (warnings are errors), including MinimalOpenAPI diagnostics |
+| API contract | The OpenAPI document parses as valid OpenAPI 3.1, and the mapped endpoints match its operations and security requirements. HTTP tests pin member names, media types, status codes and problem bodies. See [`docs/api-contract.md`](docs/api-contract.md#validation). |
 | Unit and integration tests | `dotnet test DocDrop.slnx -c Release --no-build --filter 'TestCategory!=EndToEnd'`: configuration precedence, infrastructure environment selection, ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts, sensitive-value delivery (SecureString outside the outlets, direct Lambda environment, Secrets Manager for signing keys only), IAM scoping and committed credentials |
 | Terraform | `terraform fmt -check -recursive` and `terraform validate` for `infra/shared` and `infra/environment` (provider schemas checked, no plan or apply) |
 | Workflows | `actionlint` |
@@ -534,6 +548,9 @@ claims.
 - Rotating the database password or the scanner key needs a Terraform apply and a Deploy. There is no
   automatic rotation for them, and none for the signing keys beyond the operator script.
 - The database schema is created at startup (`Database:ApplySchemaOnStartup`). There are no migrations.
+- The API uses a release candidate of MinimalOpenAPI (`1.2.0-rc.2`). Its limitations and the workarounds in
+  this repository are listed in [`docs/api-contract.md`](docs/api-contract.md#minimalopenapi-limitations-and-workarounds).
+  The authored document is not served over HTTP.
 - Local Lambda emulation (`Aspire.Hosting.AWS`) is marked preview.
 - The deployment is not atomic across components. Fingerprinted frontend assets are retained and may require
   manual pruning once old app shells are no longer in use.
