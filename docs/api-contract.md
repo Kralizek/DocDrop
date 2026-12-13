@@ -117,7 +117,7 @@ The frontend checks only the status codes, so neither change affects it.
 
 ## MinimalOpenAPI limitations and workarounds
 
-The API uses MOA `1.2.0-rc.3`. The workarounds needed with `1.2.0-rc.1` and `1.2.0-rc.2` are gone:
+The API uses MOA `1.2.0`. The workarounds needed with `1.2.0-rc.1` and `1.2.0-rc.2` are gone:
 
 - **Problem details are ASP.NET Core's types.** The `ProblemDetails` and `HttpValidationProblemDetails`
   components are mapped to `Microsoft.AspNetCore.Mvc.ProblemDetails` and
