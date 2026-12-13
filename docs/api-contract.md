@@ -117,22 +117,24 @@ The frontend checks only the status codes, so neither change affects it.
 
 ## MinimalOpenAPI limitations and workarounds
 
-Found while migrating to MOA `1.2.0-rc.1` and still present in `1.2.0-rc.2`, the version in use:
+The API uses MOA `1.2.0-rc.3`. The workarounds needed with `1.2.0-rc.1` and `1.2.0-rc.2` are gone:
 
-- **`<MinimalOpenApiType>` mappings are ignored in `application/problem+json` responses.** Mapping the
-  `ProblemDetails` component to `Microsoft.AspNetCore.Mvc.ProblemDetails` generates a problem result whose
-  payload type is the unmapped `...Contracts.ProblemDetails`, which doesn't exist, and the build fails with
-  CS0234. The problem wrapper resolves its schema without the document's type mappings
-  ([MinimalOpenApi#201](https://github.com/Kralizek/MinimalOpenApi/issues/201)). Workaround: the
-  `ProblemDetails` and `HttpValidationProblemDetails` components generate their own records, and
-  [`RequestContext`](../src/DocDrop.Api/Http/RequestContext.cs) fills them with ASP.NET Core's defaults.
-- **Problem results bypass `IProblemDetailsService`.** They serialize the payload directly, so ASP.NET Core's
-  defaults and `traceId` aren't added. `RequestContext` adds them so the bodies match the previous API.
-- **Optional members are written as `null`.** Generated records serialize unset optional members as `null`
-  instead of omitting them; for a member that isn't nullable in the schema, the output doesn't match the
-  contract. [`ContractJson`](../src/DocDrop.Api/Http/ContractJson.cs) adds a resolver modifier that omits
-  unset optional members of the contract types. Required members, nullable or not, are always written.
-- **Handlers can't see the request.** `HandleAsync` receives only the contract inputs, so the authenticated
-  user comes from `IHttpContextAccessor`, through `RequestContext`. MOA's documentation doesn't cover this.
-- `const` isn't generated (the health `status` is a plain `string`), and `format: uri` generates `string`
-  with `[Url]` rather than `Uri`.
+- **Problem details are ASP.NET Core's types.** The `ProblemDetails` and `HttpValidationProblemDetails`
+  components are mapped to `Microsoft.AspNetCore.Mvc.ProblemDetails` and
+  `Microsoft.AspNetCore.Http.HttpValidationProblemDetails` with `<MinimalOpenApiType>` in
+  [`DocDrop.Api.csproj`](../src/DocDrop.Api/DocDrop.Api.csproj)
+  ([MinimalOpenApi#201](https://github.com/Kralizek/MinimalOpenApi/issues/201)). Generated problem results
+  are written through `IProblemDetailsService`, so `AddProblemDetails()` adds `type`, `title` and `traceId`
+  ([MinimalOpenApi#202](https://github.com/Kralizek/MinimalOpenApi/issues/202)), and
+  [`RequestContext`](../src/DocDrop.Api/Http/RequestContext.cs) only sets the status, detail and errors.
+- **Unset optional members are omitted.** Generated records omit unset optional members whose schema doesn't
+  permit `null` ([MinimalOpenApi#203](https://github.com/Kralizek/MinimalOpenApi/issues/203)), so the
+  `ContractJson` resolver modifier was removed. Every nullable member of the contract's own schemas is
+  required, so it is always written.
+- **Handlers reach the request through constructor injection.** `HandleAsync` receives only the contract
+  inputs, so the authenticated user comes from `IHttpContextAccessor`, through `RequestContext`. This is the
+  approach MOA documents ([MinimalOpenApi#204](https://github.com/Kralizek/MinimalOpenApi/issues/204)).
+
+Remaining limitations: `const` isn't generated (the health `status` is a plain `string`,
+[MinimalOpenApi#205](https://github.com/Kralizek/MinimalOpenApi/issues/205)), and `format: uri` generates
+`string` with `[Url]` rather than `Uri` ([MinimalOpenApi#207](https://github.com/Kralizek/MinimalOpenApi/issues/207)).

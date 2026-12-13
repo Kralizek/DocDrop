@@ -37,7 +37,6 @@ builder.Services.AddCors();
 builder.Services.AddMinimalOpenApi();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<RequestContext>();
-builder.Services.OmitUnsetOptionalContractMembers();
 
 var app = builder.Build();
 

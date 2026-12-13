@@ -718,8 +718,8 @@ claims.
   databases are adopted automatically only when they match the old startup schema exactly.
 - The migrator task runs in the public subnets with a public IP, like the API, to reach ECR, CloudWatch Logs
   and SSM without a NAT gateway or interface endpoints. Its security group accepts no inbound traffic.
-- The API uses a release candidate of MinimalOpenAPI (`1.2.0-rc.2`). Its limitations and the workarounds in
-  this repository are listed in [`docs/api-contract.md`](docs/api-contract.md#minimalopenapi-limitations-and-workarounds).
+- The API uses a release candidate of MinimalOpenAPI (`1.2.0-rc.3`). Its remaining limitations are listed in
+  [`docs/api-contract.md`](docs/api-contract.md#minimalopenapi-limitations-and-workarounds).
   The authored document is not served over HTTP.
 - Local Lambda emulation (`Aspire.Hosting.AWS`) is marked preview.
 - The deployment is not atomic across components. Fingerprinted frontend assets are retained and may require
