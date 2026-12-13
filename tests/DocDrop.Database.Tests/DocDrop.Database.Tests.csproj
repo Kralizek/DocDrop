@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Real PostgreSQL (Testcontainers, needs Docker): migrations, legacy schema adoption, the EF document store and
+    the migrator executable. The API and processor tests use test doubles instead and need no database.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Testcontainers.PostgreSql" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\tools\DocDrop.DataMigrator\DocDrop.DataMigrator.csproj" />
+  </ItemGroup>
+</Project>

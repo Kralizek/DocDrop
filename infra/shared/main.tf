@@ -46,6 +46,21 @@ resource "aws_ecr_lifecycle_policy" "api" {
   })
 }
 
+# Data migrator container images, tagged with the commit SHA like the API: built once, run by every environment.
+resource "aws_ecr_repository" "migrator" {
+  name                 = "${var.application}/migrator"
+  image_tag_mutability = "IMMUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "migrator" {
+  repository = aws_ecr_repository.migrator.name
+  policy     = aws_ecr_lifecycle_policy.api.policy
+}
+
 # Lambda packages and frontend bundles: {component}/{commit-sha}.zip
 resource "aws_s3_bucket" "artifacts" {
   bucket_prefix = "${var.application}-artifacts-"
@@ -122,7 +137,7 @@ data "aws_iam_policy_document" "build" {
   }
 
   statement {
-    sid = "PushApiImages"
+    sid = "PushImages"
     actions = [
       "ecr:BatchCheckLayerAvailability",
       "ecr:BatchGetImage",
@@ -132,7 +147,7 @@ data "aws_iam_policy_document" "build" {
       "ecr:PutImage",
       "ecr:UploadLayerPart",
     ]
-    resources = [aws_ecr_repository.api.arn]
+    resources = [aws_ecr_repository.api.arn, aws_ecr_repository.migrator.arn]
   }
 
   statement {
@@ -170,10 +185,11 @@ resource "aws_iam_role_policy" "build" {
 
 locals {
   build_variables = {
-    AWS_REGION         = var.aws_region
-    BUILD_ROLE_ARN     = aws_iam_role.build.arn
-    ARTIFACTS_BUCKET   = aws_s3_bucket.artifacts.bucket
-    ECR_REPOSITORY_URL = aws_ecr_repository.api.repository_url
+    AWS_REGION                  = var.aws_region
+    BUILD_ROLE_ARN              = aws_iam_role.build.arn
+    ARTIFACTS_BUCKET            = aws_s3_bucket.artifacts.bucket
+    ECR_REPOSITORY_URL          = aws_ecr_repository.api.repository_url
+    MIGRATOR_ECR_REPOSITORY_URL = aws_ecr_repository.migrator.repository_url
   }
 }
 

@@ -45,3 +45,6 @@ dotnet_diagnostic.CA2234.severity = none
 
 [src/DocDrop.Processor/Function.cs]
 dotnet_diagnostic.CA1716.severity = none   # "Function" is the Lambda handler convention of the template
+
+[src/DocDrop.Documents/Persistence/Migrations/**.cs]
+generated_code = true   # scaffolded by dotnet ef; regenerate rather than edit

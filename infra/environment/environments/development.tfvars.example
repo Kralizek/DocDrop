@@ -9,6 +9,9 @@ artifacts_bucket         = "docdrop-artifacts-example"
 ecr_repository_arn       = "arn:aws:ecr:eu-north-1:123456789012:repository/docdrop/api"
 ecr_repository_url       = "123456789012.dkr.ecr.eu-north-1.amazonaws.com/docdrop/api"
 
+migrator_ecr_repository_arn = "arn:aws:ecr:eu-north-1:123456789012:repository/docdrop/migrator"
+migrator_ecr_repository_url = "123456789012.dkr.ecr.eu-north-1.amazonaws.com/docdrop/migrator"
+
 # Developers sign in to the shared Development user pool from the local frontend.
 local_development_origins = ["http://localhost:5280"]
 

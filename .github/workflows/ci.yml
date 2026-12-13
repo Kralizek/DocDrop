@@ -32,7 +32,19 @@ jobs:
       - run: dotnet build DocDrop.slnx --configuration Release --no-restore
 
       # Tests are their own execution context: no AWS credentials, no shared cloud resources, no Aspire.
+      # The PostgreSQL tests start a disposable container with the runner's Docker.
       - run: dotnet test DocDrop.slnx --configuration Release --no-build --filter 'TestCategory!=EndToEnd' --logger "console;verbosity=normal"
+
+      # The checked-in tool manifest is enough to work with migrations, without credentials or a database.
+      - name: Verify migration tooling
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --no-build --configuration Release \
+            --project src/DocDrop.Documents --startup-project tools/DocDrop.DataMigrator
+          dotnet ef migrations script --idempotent --no-build --configuration Release \
+            --project src/DocDrop.Documents --startup-project tools/DocDrop.DataMigrator \
+            --output "$RUNNER_TEMP/migrations.sql"
+          grep -q 'CREATE TABLE documents' "$RUNNER_TEMP/migrations.sql"
 
       - name: Verify environment-agnostic frontend publish
         run: |
@@ -114,22 +126,33 @@ jobs:
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: API container image
+      # The API and the data migrator: one image each, tagged with the commit SHA, never overwritten.
+      - name: Container images
         env:
           ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+          MIGRATOR_ECR_REPOSITORY_URL: ${{ vars.MIGRATOR_ECR_REPOSITORY_URL }}
         run: |
-          if result=$(aws ecr describe-images --repository-name "${ECR_REPOSITORY_URL#*/}" --image-ids imageTag="$VERSION" 2>&1); then
-            echo "Image $VERSION already exists; tags are immutable."
-            exit 0
-          elif [[ "$result" != *'(ImageNotFoundException)'* ]]; then
-            echo "$result" >&2
-            exit 1
-          fi
-          dotnet publish src/DocDrop.Api/DocDrop.Api.csproj --configuration Release \
-            -t:PublishContainer \
-            -p:ContainerRegistry="${ECR_REPOSITORY_URL%%/*}" \
-            -p:ContainerRepository="${ECR_REPOSITORY_URL#*/}" \
-            -p:ContainerImageTag="$VERSION"
+          for name in ECR_REPOSITORY_URL MIGRATOR_ECR_REPOSITORY_URL; do
+            [ -n "${!name}" ] || { echo "::error::Variable $name is not set. Has infra/shared been applied?"; exit 1; }
+          done
+
+          publish_image() {
+            local project="$1" repository_url="$2" result
+            if result=$(aws ecr describe-images --repository-name "${repository_url#*/}" --image-ids imageTag="$VERSION" 2>&1); then
+              echo "Image ${repository_url#*/}:$VERSION already exists; tags are immutable."
+              return 0
+            elif [[ "$result" != *'(ImageNotFoundException)'* ]]; then
+              echo "$result" >&2
+              return 1
+            fi
+            dotnet publish "$project" --configuration Release \
+              -t:PublishContainer \
+              -p:ContainerRegistry="${repository_url%%/*}" \
+              -p:ContainerRepository="${repository_url#*/}" \
+              -p:ContainerImageTag="$VERSION"
+          }
+          publish_image src/DocDrop.Api/DocDrop.Api.csproj "$ECR_REPOSITORY_URL"
+          publish_image tools/DocDrop.DataMigrator/DocDrop.DataMigrator.csproj "$MIGRATOR_ECR_REPOSITORY_URL"
 
       - name: Processor package
         run: |

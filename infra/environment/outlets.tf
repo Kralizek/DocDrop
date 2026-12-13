@@ -23,7 +23,6 @@ module "api_outlet" {
     "ShareLinks/Enabled"            = tostring(var.share_links_enabled)
     "ShareLinks/SigningKeySecretId" = aws_secretsmanager_secret.share_link_signing_keys.arn
     "ShareLinks/PublicBaseUrl"      = "${local.public_origin}/"
-    "Database/ApplySchemaOnStartup" = "true"
   }
 }
 

@@ -3,12 +3,15 @@
 # Terraform generates the password and is the only authority for it. The connection string changes only
 # when Terraform changes it (a new password or a new endpoint), so it is delivered at provisioning time,
 # not looked up at runtime:
-#   - ECS injects it from an SSM SecureString parameter outside the API outlet (api.tf);
+#   - ECS injects it from an SSM SecureString parameter outside the API outlet, into the API (api.tf)
+#     and into the one-off data migrator task (migrator.tf);
 #   - the Lambda function receives it as an environment variable (processor.tf).
 # Both copies are in Terraform state and in the consumers' configuration: see README, Security.
 #
+# The schema is not Terraform's: the data migrator applies the EF Core migrations on every deployment.
+#
 # Rotate with: terraform apply -replace=random_password.database, then run Deploy with the deployed
-# version so the processor publishes a version with the new value and ECS starts new tasks.
+# version so the migrator and new ECS tasks read the new value and the processor publishes a version with it.
 
 resource "random_password" "database" {
   length  = 40
@@ -35,6 +38,14 @@ resource "aws_security_group" "database" {
 resource "aws_vpc_security_group_ingress_rule" "database_from_api" {
   security_group_id            = aws_security_group.database.id
   referenced_security_group_id = aws_security_group.api.id
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+}
+
+resource "aws_vpc_security_group_ingress_rule" "database_from_migrator" {
+  security_group_id            = aws_security_group.database.id
+  referenced_security_group_id = aws_security_group.migrator.id
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
@@ -81,7 +92,7 @@ locals {
 # key for SSM (aws/ssm), so the execution role needs no KMS permission.
 resource "aws_ssm_parameter" "database_connection_string" {
   name        = "/${var.application}/${var.environment}/database/connection-string"
-  description = "Connection string for the documents database. Injected by ECS as ConnectionStrings__Documents."
+  description = "Connection string for the documents database. Injected by ECS as ConnectionStrings__Documents (API and migrator)."
   type        = "SecureString"
   value       = local.database_connection_string
 }

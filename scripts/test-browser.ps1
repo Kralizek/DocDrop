@@ -49,6 +49,16 @@ try {
         throw 'The frontend did not become healthy.'
     }
 
+    # The API and the processor wait for the migrator to finish; check that it finished successfully.
+    $migratorDescription = aspire describe migrator --apphost $appHost --format Json --non-interactive
+    if ($LASTEXITCODE) { throw 'Could not describe the migrator.' }
+    $migrator = (Read-AspireJson $migratorDescription).resources | Where-Object displayName -EQ 'migrator'
+    if ($migrator.state -ne 'Finished' -or "$($migrator.exitCode)" -ne '0') {
+        aspire logs migrator --apphost $appHost --non-interactive
+        throw "The migrator did not complete successfully (state $($migrator.state), exit code $($migrator.exitCode))."
+    }
+    Write-Host "Migrator: $($migrator.state), exit code $($migrator.exitCode)."
+
     $description = aspire describe frontend --apphost $appHost --format Json --non-interactive
     if ($LASTEXITCODE) { throw 'Could not determine the frontend endpoint.' }
     $frontend = (Read-AspireJson $description).resources.urls | Where-Object name -EQ 'http' | Select-Object -ExpandProperty url

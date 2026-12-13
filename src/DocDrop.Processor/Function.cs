@@ -2,17 +2,16 @@ using Amazon.Lambda.Core;
 using Amazon.Lambda.S3Events;
 using Amazon.S3;
 
-using DocDrop.Documents;
+using DocDrop.Documents.Persistence;
 using DocDrop.Processor.Configuration;
 using DocDrop.Processor.Processing;
 
 using Kralizek.Lambda;
 
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-
-using Npgsql;
 
 [assembly: LambdaSerializer(typeof(Amazon.Lambda.Serialization.SystemTextJson.DefaultLambdaJsonSerializer))]
 
@@ -31,7 +30,7 @@ public sealed class Function : SqsFunction<S3Event, UploadNotificationHandler>
         // cold start instead of failing every record. There is no generic host to honour ValidateOnStart.
         _ = ServiceProvider.GetRequiredService<IOptions<ProcessorStorageOptions>>().Value;
         _ = ServiceProvider.GetRequiredService<IOptions<ProcessingOptions>>().Value;
-        _ = ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        _ = ServiceProvider.GetRequiredService<DbContextOptions<DocumentsDbContext>>();
     }
 
     protected override void ConfigureConfiguration(IConfigurationBuilder configuration) =>
@@ -44,10 +43,9 @@ public sealed class Function : SqsFunction<S3Event, UploadNotificationHandler>
         services.AddOptions<ScannerOptions>().Bind(configuration.GetSection(ScannerOptions.SectionName));
 
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(_ => NpgsqlDataSource.Create(
-            configuration.GetConnectionString("Documents")
-            ?? throw new InvalidOperationException("The 'Documents' connection string is not configured.")));
-        services.AddSingleton<IDocumentStore, PostgresDocumentStore>();
+        // The template resolves the handler, and with it the store and a pooled DbContext, in a scope per S3
+        // record, so records never share a context. The schema is the data migrator's job, never the function's.
+        services.AddDocumentStore(configuration);
 
         services.AddSingleton<IAmazonS3>(sp =>
         {
