@@ -2,8 +2,8 @@
 #
 # Each environment has a GitHub environment, a deployment role that only that GitHub environment can
 # assume (OIDC), and a set of environment variables: deployment identifiers plus the public browser
-# settings. The role can deploy existing artifacts to this environment's resources. It cannot read
-# Terraform state, application secrets, or any other environment.
+# settings. The role can deploy existing artifacts to this environment's resources and run the data
+# migrator there. It cannot read Terraform state, application secrets, or any other environment.
 
 resource "github_repository_environment" "this" {
   repository  = var.github_repository
@@ -46,9 +46,9 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   statement {
-    sid       = "VerifyApiImage"
+    sid       = "VerifyImages"
     actions   = ["ecr:DescribeImages"]
-    resources = [var.ecr_repository_arn]
+    resources = [var.ecr_repository_arn, var.migrator_ecr_repository_arn]
   }
 
   statement {
@@ -64,15 +64,40 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   statement {
-    sid       = "PassApiRoles"
+    sid       = "PassTaskRoles"
     actions   = ["iam:PassRole"]
-    resources = [aws_iam_role.api_execution.arn, aws_iam_role.api_task.arn]
+    resources = [aws_iam_role.api_execution.arn, aws_iam_role.api_task.arn, aws_iam_role.migrator_execution.arn]
 
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
       values   = ["ecs-tasks.amazonaws.com"]
     }
+  }
+
+  # The migrator: run revisions of its own family, in this cluster only; then watch, stop and read that task.
+  statement {
+    sid       = "RunMigrator"
+    actions   = ["ecs:RunTask"]
+    resources = ["arn:aws:ecs:${local.region}:${local.account_id}:task-definition/${aws_ecs_task_definition.migrator.family}:*"]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [aws_ecs_cluster.main.arn]
+    }
+  }
+
+  statement {
+    sid       = "WatchMigrator"
+    actions   = ["ecs:DescribeTasks", "ecs:StopTask"]
+    resources = ["arn:aws:ecs:${local.region}:${local.account_id}:task/${aws_ecs_cluster.main.name}/*"]
+  }
+
+  statement {
+    sid       = "ReadMigratorLogs"
+    actions   = ["logs:GetLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.migrator.arn}:log-stream:*"]
   }
 
   statement {
@@ -116,17 +141,21 @@ resource "aws_iam_role_policy" "deploy" {
 locals {
   # The build agent outlet. Names are the contract with .github/workflows/deploy.yml.
   deployment_variables = {
-    DEPLOY_ROLE_ARN            = aws_iam_role.deploy.arn
-    ECS_CLUSTER                = aws_ecs_cluster.main.name
-    ECS_SERVICE                = aws_ecs_service.api.name
-    API_DESIRED_COUNT          = tostring(var.api_desired_count)
-    API_TASK_DEFINITION_ARN    = aws_ecs_task_definition.api.arn
-    PROCESSOR_FUNCTION_NAME    = aws_lambda_function.processor.function_name
-    PROCESSOR_ALIAS            = aws_lambda_alias.processor_live.name
-    FRONTEND_BUCKET            = aws_s3_bucket.frontend.bucket
-    CLOUDFRONT_DISTRIBUTION_ID = aws_cloudfront_distribution.app.id
-    APP_URL                    = local.public_origin
-    FRONTEND_APPSETTINGS       = jsonencode(local.frontend_settings)
+    DEPLOY_ROLE_ARN              = aws_iam_role.deploy.arn
+    ECS_CLUSTER                  = aws_ecs_cluster.main.name
+    ECS_SERVICE                  = aws_ecs_service.api.name
+    API_DESIRED_COUNT            = tostring(var.api_desired_count)
+    API_TASK_DEFINITION_ARN      = aws_ecs_task_definition.api.arn
+    MIGRATOR_TASK_DEFINITION_ARN = aws_ecs_task_definition.migrator.arn
+    MIGRATOR_SUBNETS             = join(",", aws_subnet.public[*].id)
+    MIGRATOR_SECURITY_GROUP      = aws_security_group.migrator.id
+    MIGRATOR_LOG_GROUP           = aws_cloudwatch_log_group.migrator.name
+    PROCESSOR_FUNCTION_NAME      = aws_lambda_function.processor.function_name
+    PROCESSOR_ALIAS              = aws_lambda_alias.processor_live.name
+    FRONTEND_BUCKET              = aws_s3_bucket.frontend.bucket
+    CLOUDFRONT_DISTRIBUTION_ID   = aws_cloudfront_distribution.app.id
+    APP_URL                      = local.public_origin
+    FRONTEND_APPSETTINGS         = jsonencode(local.frontend_settings)
   }
 }
 

@@ -4,6 +4,7 @@ name: Deploy
 #   - automatic deployment to development after a push to main;
 #   - promotion: the same commit to another environment;
 #   - redeployment after an infrastructure-only change (same version, new configuration).
+# The database is migrated first, by the commit's migrator image; nothing is rolled out if that fails.
 on:
   workflow_call:
     inputs:
@@ -28,6 +29,8 @@ permissions:
   contents: read
   id-token: write
 
+# One deployment per environment at a time: migrations and rollouts never race. A running deployment is
+# never cancelled by a newer one, so a migration is not abandoned halfway through its wait.
 concurrency:
   group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
@@ -53,10 +56,15 @@ jobs:
           AWS_REGION: ${{ vars.AWS_REGION }}
           ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
           ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+          MIGRATOR_ECR_REPOSITORY_URL: ${{ vars.MIGRATOR_ECR_REPOSITORY_URL }}
           ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
           ECS_SERVICE: ${{ vars.ECS_SERVICE }}
           API_DESIRED_COUNT: ${{ vars.API_DESIRED_COUNT }}
           API_TASK_DEFINITION_ARN: ${{ vars.API_TASK_DEFINITION_ARN }}
+          MIGRATOR_TASK_DEFINITION_ARN: ${{ vars.MIGRATOR_TASK_DEFINITION_ARN }}
+          MIGRATOR_SUBNETS: ${{ vars.MIGRATOR_SUBNETS }}
+          MIGRATOR_SECURITY_GROUP: ${{ vars.MIGRATOR_SECURITY_GROUP }}
+          MIGRATOR_LOG_GROUP: ${{ vars.MIGRATOR_LOG_GROUP }}
           PROCESSOR_FUNCTION_NAME: ${{ vars.PROCESSOR_FUNCTION_NAME }}
           PROCESSOR_ALIAS: ${{ vars.PROCESSOR_ALIAS }}
           FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
@@ -67,12 +75,15 @@ jobs:
           [[ "$API_DESIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::API_DESIRED_COUNT must be a positive integer"; exit 1; }
 
           missing=0
-          for name in DEPLOY_ROLE_ARN AWS_REGION ARTIFACTS_BUCKET ECR_REPOSITORY_URL ECS_CLUSTER ECS_SERVICE \
-                      API_TASK_DEFINITION_ARN PROCESSOR_FUNCTION_NAME PROCESSOR_ALIAS FRONTEND_BUCKET \
+          for name in DEPLOY_ROLE_ARN AWS_REGION ARTIFACTS_BUCKET ECR_REPOSITORY_URL MIGRATOR_ECR_REPOSITORY_URL \
+                      ECS_CLUSTER ECS_SERVICE API_TASK_DEFINITION_ARN MIGRATOR_TASK_DEFINITION_ARN MIGRATOR_SUBNETS \
+                      MIGRATOR_SECURITY_GROUP MIGRATOR_LOG_GROUP PROCESSOR_FUNCTION_NAME PROCESSOR_ALIAS FRONTEND_BUCKET \
                       CLOUDFRONT_DISTRIBUTION_ID FRONTEND_APPSETTINGS; do
             if [ -z "${!name}" ]; then echo "::error::Variable $name is not set. Has Terraform been applied for this environment?"; missing=1; fi
           done
           [ "$missing" -eq 0 ] || exit 1
+          [[ "$MIGRATOR_SUBNETS" =~ ^subnet-[0-9a-f]+(,subnet-[0-9a-f]+)*$ ]] || { echo "::error::MIGRATOR_SUBNETS must be a comma-separated list of subnet IDs"; exit 1; }
+          [[ "$MIGRATOR_SECURITY_GROUP" =~ ^sg-[0-9a-f]+$ ]] || { echo "::error::MIGRATOR_SECURITY_GROUP must be a security group ID"; exit 1; }
 
           # Only the typed public contract becomes a browser asset.
           jq -e -s '
@@ -96,11 +107,85 @@ jobs:
       - name: Verify artifacts exist
         env:
           ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+          MIGRATOR_ECR_REPOSITORY_URL: ${{ vars.MIGRATOR_ECR_REPOSITORY_URL }}
           ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
         run: |
           aws ecr describe-images --repository-name "${ECR_REPOSITORY_URL#*/}" --image-ids imageTag="$VERSION" >/dev/null
+          aws ecr describe-images --repository-name "${MIGRATOR_ECR_REPOSITORY_URL#*/}" --image-ids imageTag="$VERSION" >/dev/null
           aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key "processor/$VERSION.zip" >/dev/null
           aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key "frontend/$VERSION.zip" >/dev/null
+
+      # A one-off ECS task from the Terraform-owned template, with the commit's migrator image. ECS injects the
+      # connection string; the workflow never sees it. Applied migrations are skipped, so redeploying the same
+      # version is a no-op for the database. Any failure stops the deployment before the rollout.
+      - name: Migrate database
+        timeout-minutes: 20
+        env:
+          MIGRATOR_ECR_REPOSITORY_URL: ${{ vars.MIGRATOR_ECR_REPOSITORY_URL }}
+          MIGRATOR_TASK_DEFINITION_ARN: ${{ vars.MIGRATOR_TASK_DEFINITION_ARN }}
+          MIGRATOR_SUBNETS: ${{ vars.MIGRATOR_SUBNETS }}
+          MIGRATOR_SECURITY_GROUP: ${{ vars.MIGRATOR_SECURITY_GROUP }}
+          MIGRATOR_LOG_GROUP: ${{ vars.MIGRATOR_LOG_GROUP }}
+          ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+          MIGRATION_TIMEOUT_SECONDS: 900
+        run: |
+          aws ecs describe-task-definition --task-definition "$MIGRATOR_TASK_DEFINITION_ARN" --query taskDefinition \
+            | jq -e --arg image "$MIGRATOR_ECR_REPOSITORY_URL:$VERSION" '
+                select([.containerDefinitions[] | select(.name == "migrator")] | length == 1)
+                | .containerDefinitions |= map(if .name == "migrator" then .image = $image else . end)
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
+            > migrator-task-definition.json
+          revision=$(aws ecs register-task-definition --cli-input-json file://migrator-task-definition.json --query taskDefinition.taskDefinitionArn --output text)
+
+          launched=$(aws ecs run-task --cluster "$ECS_CLUSTER" --task-definition "$revision" --count 1 \
+            --launch-type FARGATE --started-by "deploy-${GITHUB_RUN_ID}" \
+            --network-configuration "awsvpcConfiguration={subnets=[$MIGRATOR_SUBNETS],securityGroups=[$MIGRATOR_SECURITY_GROUP],assignPublicIp=ENABLED}" \
+            --query '{task: tasks[0].taskArn, failures: failures}' --output json)
+          task=$(jq -r '.task // empty' <<<"$launched")
+          if [[ -z "$task" ]]; then
+            echo "::error::The migrator task did not start: $(jq -c '.failures' <<<"$launched")"
+            exit 1
+          fi
+          echo "Migrator task $task ($revision)"
+
+          # Stop the task if this step ends early (timeout, cancellation): an unattended migrator must not
+          # outlive the deployment that started it. PostgreSQL rolls back an interrupted migration.
+          finished=""
+          cleanup() {
+            if [[ -z "$finished" ]]; then
+              echo "Stopping migrator task $task"
+              aws ecs stop-task --cluster "$ECS_CLUSTER" --task "$task" --reason "Deployment ${GITHUB_RUN_ID} ended before the migration" >/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          deadline=$((SECONDS + MIGRATION_TIMEOUT_SECONDS))
+          while :; do
+            status=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task" --query 'tasks[0].lastStatus' --output text)
+            [[ "$status" == "STOPPED" ]] && break
+            if (( SECONDS >= deadline )); then
+              echo "::error::The migration did not finish within $MIGRATION_TIMEOUT_SECONDS seconds (last status $status)."
+              exit 1
+            fi
+            sleep 10
+          done
+          finished=1
+
+          query="tasks[0].{stopCode: stopCode, stoppedReason: stoppedReason,
+                           container: containers[?name=='migrator'] | [0].{exitCode: exitCode, reason: reason}}"
+          result=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task" --output json --query "$query")
+          echo "Migrator result: $(jq -c . <<<"$result")"
+
+          # Diagnostics: the migrator logs which migrations it applied, or why it failed. No secrets are logged.
+          aws logs get-log-events --log-group-name "$MIGRATOR_LOG_GROUP" \
+            --log-stream-name "migrator/migrator/${task##*/}" --start-from-head --limit 200 \
+            --query 'events[].message' --output text 2>/dev/null | tr '\t' '\n' || echo "No migrator logs available."
+
+          exit_code=$(jq -r '.container.exitCode // empty' <<<"$result")
+          if [[ "$exit_code" != "0" ]]; then
+            echo "::error::The migration failed (exit code ${exit_code:-none}, $(jq -r '.stopCode' <<<"$result"): $(jq -r '.stoppedReason' <<<"$result")). Nothing was rolled out."
+            exit 1
+          fi
 
       # Terraform owns the task definition (roles, bootstrap variables, secret references); CI only
       # swaps the image. Starting from the Terraform-published revision picks up infrastructure changes.

@@ -18,6 +18,7 @@ developer's F5 and the build agents. Nobody copies values by hand along the way.
 - [Local development (F5)](#local-development-f5)
 - [Provisioning](#provisioning)
 - [Deployment](#deployment)
+- [Database schema and migrations](#database-schema-and-migrations)
 - [Security](#security)
 - [Validation status](#validation-status)
 - [Limitations](#limitations)
@@ -32,6 +33,7 @@ flowchart LR
         s3fe[(S3: frontend)]
         alb[Internal ALB]
         ecs[ECS Fargate: API]
+        mig[ECS task: data migrator]
         cognito[Cognito user pool]
         up[(S3: uploads)]
         sqs[[SQS]]
@@ -47,6 +49,7 @@ flowchart LR
     up -- "ObjectCreated" --> sqs --> fn
     ecs -- "metadata, status" --> db
     fn -- "status" --> db
+    mig -- "schema, once per deployment" --> db
     fn -- "read object" --> up
 ```
 
@@ -60,6 +63,12 @@ The flow:
 4. The Lambda function (built on the [Lambda Sharp Template](https://github.com/Kralizek/AWSLambdaSharpTemplate))
    runs simulated processing: size check, SHA-256 and an optional scan. It then records the result.
 5. The browser polls `GET /api/documents` and shows the status.
+
+The API and the processor share the document model and its EF Core persistence
+([`src/DocDrop.Documents`](src/DocDrop.Documents)). Neither of them creates or changes the database schema.
+A third consumer, the data migrator ([`tools/DocDrop.DataMigrator`](tools/DocDrop.DataMigrator)), applies the
+migrations as a one-off ECS task before each deployment, and as an Aspire resource before local F5 starts the
+API and the processor. See [Database schema and migrations](#database-schema-and-migrations).
 
 Share links are an optional capability. They are signed with a key from Secrets Manager that is rotated
 independently, and they show how a single secret can refresh while everything else stays stable.
@@ -105,11 +114,12 @@ flowchart TB
 
     ssm_api -- "read at startup" --> api[ECS API]
     ssm_secure -- "ECS secrets, at task start" --> api
+    ssm_secure -- "ECS secrets, at task start" --> migrator[ECS data migrator]
     sm -- "known secret, refreshed" --> api
     lambda_env --> fn[Lambda processor]
     gha -- "FRONTEND_APPSETTINGS" --> browser[Browser appsettings.json]
     ssm_dev -- "after AWS SSO" --> apphost[Aspire AppHost]
-    apphost -- "env vars + appsettings.json" --> local[Local API, processor, frontend]
+    apphost -- "env vars + appsettings.json" --> local[Local migrator, API, processor, frontend]
     code -. "lowest precedence" .-> api
     code -. "lowest precedence" .-> fn
 ```
@@ -117,10 +127,11 @@ flowchart TB
 | Consumer | Outlet | Delivery |
 | --- | --- | --- |
 | ECS API | `module "api_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | Individual hierarchical SSM String parameters, read once at startup. Bootstrap variables select the application, the infrastructure environment and whether to read SSM. The database connection string is a separate SecureString parameter outside the outlet path; ECS injects it as `ConnectionStrings__Documents` through the task definition's `secrets` ([`api.tf`](infra/environment/api.tf)). |
+| Data migrator (one-off ECS task) | `aws_ecs_task_definition.migrator` in [`migrator.tf`](infra/environment/migrator.tf) | The connection string only, injected as `ConnectionStrings__Documents` from the same SecureString parameter as the API's. No bootstrap variables, no outlet, no task role: the migrator reads nothing else and calls no AWS API. |
 | Lambda processor | `processor_environment` in [`processor.tf`](infra/environment/processor.tf) | Environment variables, including the connection string and, when enabled, the scanner key. A cold start makes no SSM or Secrets Manager call. |
 | Browser | `frontend_settings` in [`outlets.tf`](infra/environment/outlets.tf) | Published as the `FRONTEND_APPSETTINGS` GitHub environment variable and written to `appsettings.json` at deployment. Public identifiers only. |
 | AppHost (F5) | `module "apphost_outlet"` in [`outlets.tf`](infra/environment/outlets.tf) | SSM, read by the AppHost after AWS SSO. Shared state only: identity settings and the upload limit. |
-| Build agents | `build_variables` in [`infra/shared`](infra/shared/main.tf) and `deployment_variables` in [`deployment.tf`](infra/environment/deployment.tf) | Repository and environment variables in GitHub Actions, plus a scoped OIDC role per consumer. |
+| Build agents | `build_variables` in [`infra/shared`](infra/shared/main.tf) and `deployment_variables` in [`deployment.tf`](infra/environment/deployment.tf) | Repository and environment variables in GitHub Actions, plus a scoped OIDC role per consumer. They include the migrator's task definition, network placement and log group, never the connection string. |
 
 Some values appear in several outlets on purpose. The upload limit is one Terraform variable, published
 to the browser (feedback before upload), the API (validation of the declared size before issuing a URL)
@@ -150,11 +161,13 @@ The processor follows the same model with a different delivery
 Two rules apply throughout:
 
 - Behavior is driven by explicit settings, never by `IsDevelopment()` / `IsProduction()`. Examples are
-  `ParameterStore:Enabled`, `Database:ApplySchemaOnStartup` and `ShareLinks:Enabled`.
+  `ParameterStore:Enabled`, `Authentication:RequireHttpsMetadata` and `ShareLinks:Enabled`. Applying the
+  database schema is not a setting: it is the data migrator's only job, and no other process does it.
 - Validation follows the lifecycle of the functionality. Essential settings are validated at startup:
-  `ValidateOnStart` and database connection-string initialization in the API, and the constructor in the
-  Lambda. Share links and scanner options are checked on use. A configured, enabled secret provider still
-  retrieves its secret during startup; access or connectivity errors are not deferred.
+  `ValidateOnStart` and the database connection string in the API, the constructor in the Lambda, and the
+  connection string before the migrator connects. Share links and scanner options are checked on use. A
+  configured, enabled secret provider still retrieves its secret during startup; access or connectivity
+  errors are not deferred.
 
 Configuration is stable for the lifetime of a process. Changes take effect on restart or redeployment.
 The signing key is the only value that refreshes, because it is rotated independently of deployments.
@@ -165,7 +178,7 @@ How a sensitive value is delivered follows how it changes, not only the fact tha
 
 | Value | Authority | Changes when | Delivery |
 | --- | --- | --- | --- |
-| Database connection string | Terraform (`random_password.database` and the RDS endpoint) | Terraform changes it | ECS: SSM SecureString, injected at task start. Lambda: environment variable. |
+| Database connection string | Terraform (`random_password.database` and the RDS endpoint) | Terraform changes it | ECS (API and data migrator): SSM SecureString, injected at task start. Lambda: environment variable. |
 | Scanner API key (optional) | 1Password | It is reissued in 1Password and Terraform is applied | Lambda environment variable `Scanner__ApiKey` |
 | Share-link signing keys | Secrets Manager, rotated by [`scripts/rotate-signing-key.sh`](scripts/rotate-signing-key.sh) | An operator rotates them, independently of deployments | Known-secret provider with periodic refresh in the API |
 
@@ -176,8 +189,8 @@ permission without adding a lifecycle. Delivering them at provisioning time has 
   (`lambda:GetFunction`, `GetFunctionConfiguration`, `ListVersionsByFunction` and the console), the SSM
   parameter, or Terraform state. Lambda and SSM encrypt it at rest; encryption doesn't stop a principal that
   is allowed to read. The deploy role is such a principal (see [Security](#security)).
-- **Rotation is a configuration change.** A new value reaches the API when ECS starts new tasks, and the
-  processor when Deploy publishes a new Lambda version. Running tasks and the version behind the `live`
+- **Rotation is a configuration change.** A new value reaches the migrator on its next run, the API when ECS
+  starts new tasks, and the processor when Deploy publishes a new Lambda version. Running tasks and the version behind the `live`
   alias keep the old value until then. Rotating the database password is
   `terraform apply -replace=random_password.database`, followed by Deploy with the currently deployed SHA.
   Existing pooled connections survive a password change; new connections from consumers that still hold the
@@ -198,10 +211,12 @@ src/
   DocDrop.Api/          ASP.NET Core minimal API (ECS), generated from openapi.yaml
   DocDrop.Processor/    SQS-triggered Lambda function (Lambda Sharp Template)
   DocDrop.Frontend/     Blazor WebAssembly (S3 + CloudFront)
-  DocDrop.Documents/    Document model and PostgreSQL store shared by the API and the processor
+  DocDrop.Documents/    Document model, EF Core DbContext, mappings and migrations, shared by the API,
+                        the processor and the data migrator
 tools/
   DocDrop.AppHost/      Aspire AppHost for local development
-tests/                  NUnit tests; no cloud resources or credentials needed
+  DocDrop.DataMigrator/ Applies the migrations once and exits (one-off ECS task, Aspire resource)
+tests/                  NUnit tests; no cloud resources or credentials needed (PostgreSQL tests need Docker)
 infra/
   modules/ssm_outlet/   Reusable consumer outlet (parameters + scoped read policy)
   shared/               Account-wide: GitHub OIDC, build role, ECR, artifacts bucket
@@ -213,13 +228,15 @@ docs/                   API contract workflow, configuration examples, SSM repro
 
 The .NET build uses central package management ([`Directory.Packages.props`](Directory.Packages.props)) and
 shared build settings ([`Directory.Build.props`](Directory.Build.props)): nullable reference types,
-analyzers, and warnings treated as errors.
+analyzers, and warnings treated as errors. Local .NET tools, `dotnet-ef` included, are pinned in
+[`.config/dotnet-tools.json`](.config/dotnet-tools.json); run `dotnet tool restore` once per checkout.
 
 ## Prerequisites
 
 To build and test:
 
 - .NET SDK 10.0.400 or later (see [`global.json`](global.json)); MinimalOpenAPI needs it for two-phase generation
+- Docker, for the PostgreSQL integration tests
 
 To run locally (F5), you also need:
 
@@ -255,10 +272,14 @@ The AppHost runs these steps in order ([`AppHost.cs`](tools/DocDrop.AppHost/AppH
    by hand.
 3. It starts the local substitutes: PostgreSQL, plus [Floci](https://github.com/floci-io/floci) for the upload
    bucket and the notification queue, provisioned at startup to mirror Terraform.
-4. It starts the API with the same configuration keys it gets in the cloud, delivered as environment
-   variables.
-5. It runs the processor in the Aspire Lambda emulator, fed by an SQS poller pointed at Floci.
-6. It writes the frontend's `wwwroot/appsettings.json` (git-ignored) with the same public contract that the
+4. It runs the data migrator once the database is ready. It gets the same contract as on ECS,
+   `ConnectionStrings__Documents`, from the database reference.
+5. It starts the API with the same configuration keys it gets in the cloud, delivered as environment
+   variables, once the migrator has exited successfully. If the migrator fails, the API and the processor
+   stay waiting and the dashboard shows the migrator's logs.
+6. It runs the processor in the Aspire Lambda emulator, fed by an SQS poller pointed at Floci, also after the
+   migration.
+7. It writes the frontend's `wwwroot/appsettings.json` (git-ignored) with the same public contract that the
    deployment writes.
 
 The frontend runs at `http://localhost:5280`. Terraform registers this origin with the Development user pool
@@ -276,7 +297,9 @@ through `local_development_origins`.
 | Data (PostgreSQL, bucket, queue, signing key) | Local | Local |
 
 PostgreSQL persists across normal F5 runs in a local Docker volume; Floci and the signing key are recreated
-on a fresh AppHost start. `DocDrop:Postgres:PersistData=false` opts out of PostgreSQL persistence.
+on a fresh AppHost start. `DocDrop:Postgres:PersistData=false` opts out of PostgreSQL persistence. A volume
+created by an earlier revision, whose API created the schema at startup, is adopted by the migrator on the
+first run (see [Existing databases](#existing-databases)).
 
 In the default mode, sharing identities saves every developer from running an identity provider. Keeping data
 isolated means local uploads never reach the cloud processor, and the cloud processor never writes to a local
@@ -320,17 +343,30 @@ Two local-only adjustments, both explicit settings:
 dotnet test DocDrop.slnx
 ```
 
-The non-browser tests need no AWS credentials, shared cloud resources, Docker or running AppHost. They
-replace cloud-backed providers and services with test doubles. The browser test is skipped unless given a
-local frontend URL.
+The non-browser tests need no AWS credentials, shared cloud resources or running AppHost. Two kinds of tests
+are kept apart:
+
+- The API, processor, AppHost and infrastructure tests replace the database, cloud-backed providers and
+  services with test doubles. They need nothing but the SDK.
+- [`DocDrop.Database.Tests`](tests/DocDrop.Database.Tests) (category `PostgreSQL`) runs against real
+  PostgreSQL 17 in a disposable [Testcontainers](https://dotnet.testcontainers.org/) container, with an empty
+  database per test. It covers migration from an empty database, repeated and concurrent migration, adoption
+  of a database created by the old startup schema with existing rows, refusal of a drifted one, the EF store
+  (ownership, ordering, the 100-document limit, null-preserving status updates, enum storage, concurrent
+  scopes), and the migrator executable's exit codes. It needs Docker; exclude it with
+  `--filter 'TestCategory!=PostgreSQL'`.
+
+The browser test is skipped unless given a local frontend URL.
 
 ### Browser tests
 
 [`scripts/test-browser.ps1`](scripts/test-browser.ps1) runs the Playwright scenario from a checkout with
 Docker, PowerShell 7, Aspire CLI and the Lambda Test Tool. It starts an isolated AppHost in local identity
-mode with disposable PostgreSQL, waits for the healthy frontend (which depends on the healthy API),
-and stops its own AppHost in `finally`. The test checks sign-in, the configured browser upload limit,
-direct upload, `Processed` and the expected SHA-256, anonymous share resolution, and hosted sign-out.
+mode with disposable PostgreSQL and an upload limit of 128 bytes, all as explicit AppHost arguments. It waits
+for the healthy frontend (which depends on the healthy API, which waits for the migrator), checks that the
+migrator finished with exit code 0, and stops its own AppHost in `finally`. The test checks sign-in, the
+configured browser upload limit, direct upload, `Processed` and the expected SHA-256, anonymous share
+resolution, and hosted sign-out.
 
 ```bash
 dotnet tool install --global Aspire.Cli --version 17.0.1  # if not installed
@@ -389,13 +425,34 @@ An apply publishes every outlet:
 
 - the SSM parameters, including the connection string SecureString
 - the Lambda environment variables, including the connection string and the scanner key
+- the migrator task definition template, which references the same SecureString
 - the GitHub environment (`development`, `production`, ...) with its deployment variables and the
   `FRONTEND_APPSETTINGS` browser contract
 
 Publish additive settings before the code that needs them is deployed. Do not run Deploy concurrently
 with a Terraform apply: publication across outlets is not atomic.
 
-### Migrating an existing deployment
+### Upgrading an existing deployment to EF Core migrations
+
+Earlier revisions created the schema from the API at startup (`Database/ApplySchemaOnStartup` in the API
+outlet). This revision moves that job to the data migrator, which runs before every rollout. Roll out in
+this order (no live infrastructure has been upgraded with these steps):
+
+1. **Shared stack.** `terraform apply` in `infra/shared` creates the `docdrop/migrator` ECR repository, lets
+   the build role push to it and publishes `MIGRATOR_ECR_REPOSITORY_URL`. Do this before the revision reaches
+   `main`: CI's publish job fails when the variable is missing.
+2. **CI publishes the migrator image** with the API image when the revision is pushed to `main`.
+3. **Each environment.** Add `migrator_ecr_repository_arn` and `migrator_ecr_repository_url` (shared outputs)
+   to the variables file and apply. The plan creates the migrator's log group, execution role, task
+   definition, security group and database ingress rule, extends the deploy role, adds the `MIGRATOR_*`
+   deployment variables and deletes the `Database/ApplySchemaOnStartup` parameter. Running API tasks keep
+   the value they read at startup; new code ignores it.
+4. **Deploy.** The first migrator run finds the table created by the old startup DDL, verifies it and
+   records the initial migration as applied (see [Existing databases](#existing-databases)). The API and the
+   processor roll out after it. If the table differs from the old schema, the migrator fails, nothing is
+   rolled out, and the previous version keeps running.
+
+### Migrating an existing deployment from Secrets Manager
 
 Earlier revisions kept the connection string and the scanner key in Secrets Manager, and the processor read
 them at cold start. Applying this revision in one step would delete those secrets and their permissions while
@@ -445,20 +502,28 @@ set as described in [Prerequisites](#prerequisites).
 ```mermaid
 flowchart LR
     push[push to main] --> ci[CI: build + test]
-    ci --> publish["publish artifacts<br/>image :sha, processor/sha.zip, frontend/sha.zip"]
+    ci --> publish["publish artifacts<br/>api and migrator images :sha, processor/sha.zip, frontend/sha.zip"]
     publish --> dev[deploy development]
     manual[manual: environment + sha] --> deploy[deploy any environment]
     publish -. same artifacts .-> deploy
 ```
 
-- **Build once.** [`ci.yml`](.github/workflows/ci.yml) builds and tests every change. On `main` it also
-  publishes three environment-agnostic artifacts, addressed by commit SHA: the API image (immutable ECR
-  tags), the processor package and the frontend bundle. The build role must write the S3 package keys
+- **Build once.** [`ci.yml`](.github/workflows/ci.yml) builds and tests every change, and checks from the
+  checked-in tool manifest that the model has no changes missing from the migrations. On `main` it also
+  publishes four environment-agnostic artifacts, addressed by commit SHA: the API and data migrator images
+  (immutable ECR tags), the processor package and the frontend bundle. The build role must write the S3 package keys
   with `If-None-Match: *`; reruns retain the original archives. CI packages the frontend from a clean
   checkout and verifies that `appsettings.json` is an empty placeholder and local discovery data is absent.
 - **Deploy by version.** [`deploy.yml`](.github/workflows/deploy.yml) takes an environment and a commit SHA.
   It first validates its inputs and the environment's variables, then checks that the artifacts exist.
   Then it deploys:
+  - **Database**: registers a revision of the Terraform-published migrator task definition with the
+    commit's migrator image and runs it once with `run-task`, in the public subnets and security group
+    Terraform published. ECS injects the connection string; the workflow never handles it. The step polls
+    for at most 15 minutes, then reads the container's exit code, the stop code and reason, and prints the
+    migrator's log. A launch failure, a task that never started (for example, an image pull error), a
+    non-zero exit or the timeout fails the deployment before anything is rolled out. If the step ends
+    early, it stops the task.
   - **API**: starts from the Terraform-published task definition, replaces its image, and applies the
     new revision and `API_DESIRED_COUNT`. The provisioned service starts at zero tasks; deploy waits for
     stability and fails if the service rolled back to a different revision.
@@ -470,16 +535,112 @@ flowchart LR
     discards precompressed files, retains old fingerprinted framework assets for open pages, and publishes
     mutable assets with `no-cache` (the HTML shell last). It waits for the CloudFront invalidation.
 - **Promote** by running Deploy with another environment and the same SHA.
-- **Redeploy after an infrastructure-only change** by running Deploy with the currently deployed SHA. ECS
-  picks up the new task definition template, Lambda publishes when its configuration changed (including a
+- **Redeploy after an infrastructure-only change** by running Deploy with the currently deployed SHA. The
+  migrator finds nothing to apply, ECS picks up the new task definition template, Lambda publishes when its configuration changed (including a
   new connection string or scanner key), and the frontend gets the new public settings, all from the
   existing artifacts. The workflow narrows every Lambda response with `--query` or `jq`, so it never prints
   the function's environment.
+
+Deployments are serialized per environment (`concurrency: deploy-<environment>`, never cancelled in
+progress), so two migrations or rollouts for the same environment never overlap. GitHub keeps at most one
+pending run per group; a newer pending run replaces an older one. The migrator also takes a PostgreSQL
+advisory lock, so even two migrators started by hand apply each migration once.
 
 To rotate the signing key independently, an operator with access to that secret can use
 [`scripts/rotate-signing-key.sh`](scripts/rotate-signing-key.sh) with the environment name and usual AWS CLI
 options. Set `DOCDROP_APPLICATION` if Terraform uses a non-default application name. The script preserves
 one previous key; leave time for the maximum link lifetime and provider refresh lag between rotations.
+
+## Database schema and migrations
+
+The schema is code. [`src/DocDrop.Documents`](src/DocDrop.Documents) holds the model, the
+[`DocumentsDbContext`](src/DocDrop.Documents/Persistence/DocumentsDbContext.cs), one explicit
+[mapping](src/DocDrop.Documents/Persistence/DocumentConfiguration.cs) and the
+[migrations](src/DocDrop.Documents/Persistence/Migrations) with their model snapshot. The API and the
+processor use [`EfDocumentStore`](src/DocDrop.Documents/Persistence/EfDocumentStore.cs) through
+`IDocumentStore`; neither migrates nor calls `EnsureCreated`.
+
+- **Lifetimes.** `AddDocumentStore` registers a pooled `DbContext` and a scoped store. The API resolves
+  them per request; the Lambda template creates a scope per S3 record, so records never share a context.
+  Npgsql pools the physical connections. Startup only validates the connection string; nothing connects or
+  builds the model until the first database call.
+- **Mapping.** Table, column, key and index names are explicit and match the schema earlier revisions created
+  at startup. Status is stored by name as `text`. Status updates are a single `UPDATE ... WHERE id AND
+  owner_id`: a null size or hash keeps the stored value, and the reason is always replaced.
+
+### The data migrator
+
+[`tools/DocDrop.DataMigrator`](tools/DocDrop.DataMigrator) is a generic-host console application. It reads
+`ConnectionStrings:Documents` and nothing else, validates it before connecting, takes an advisory lock, adopts
+a legacy database if it finds one, and applies pending migrations, each in its own transaction. It exits with
+`0` when the database is up to date, `1` when the migration failed, `2` when the configuration is invalid and
+`3` when it was stopped (SIGTERM or Ctrl+C cancel the migration; PostgreSQL rolls back the interrupted
+transaction). Running it again is a no-op.
+
+| Where | How it runs | Connection string from |
+| --- | --- | --- |
+| Deployment | One-off ECS task, before the rollout ([`deploy.yml`](.github/workflows/deploy.yml)) | The SSM SecureString, injected by ECS |
+| F5 and browser tests | Aspire project resource; the API and the processor wait for its completion ([`AppHost.cs`](tools/DocDrop.AppHost/AppHost.cs)) | The Aspire database reference |
+| By hand | `dotnet run --project tools/DocDrop.DataMigrator` | `ConnectionStrings__Documents` or user secrets |
+
+### Changing the schema
+
+Change the model or the mapping, then add a migration from the repository root. No database or credentials
+are needed; the design-time factory in the migrator configures the provider without a connection:
+
+```bash
+dotnet tool restore
+dotnet ef migrations add <Name> --project src/DocDrop.Documents --startup-project tools/DocDrop.DataMigrator --output-dir Persistence/Migrations
+dotnet ef migrations script --idempotent --project src/DocDrop.Documents --startup-project tools/DocDrop.DataMigrator
+```
+
+Review the generated migration and the SQL script, and commit both the migration and the updated snapshot.
+A test and a CI step fail when the model has changes that no migration captures.
+
+### Backward-compatible evolution
+
+The migrator runs before the new API and processor, but not instead of the old ones: until ECS and the
+Lambda alias have moved, the previous version keeps serving against the new schema. A failed rollout or a
+rollback leaves it running there for good. Every migration must therefore work with the code currently
+deployed:
+
+- Add nullable columns, or columns with defaults; add tables and indexes. These are safe in one deployment.
+- Rename or remove in steps (expand and contract): add the new shape, deploy code that writes both and reads
+  the new one, backfill, and only in a later deployment drop what the old code needed.
+- Keep long data rewrites out of the deployment path, or make them batched and resumable: the deploy step
+  stops waiting after 15 minutes, and a migration holds its locks until it commits.
+
+**Rollback limitations.** Migrations are forward-only in this workflow. Redeploying an older SHA runs that
+version's migrator, which finds no pending migration and leaves the newer schema in place; it does not
+revert anything. A `Down` method exists for each migration, but applying it is a deliberate operator action
+(for example, `dotnet ef database update <Previous> --connection ...` from a host that can reach the database),
+not something a deployment does. If a migration is wrong, fix it forward with a new one.
+
+**Credential changes.** The migrator receives the connection string the same way the API does. After
+`terraform apply -replace=random_password.database`, run Deploy with the deployed SHA: the migrator uses the
+new password on its next run, then ECS and Lambda pick it up as described in
+[Sensitive values by lifecycle](#sensitive-values-by-lifecycle). Until then, a migrator task started from an
+old task definition revision would fail to connect; nothing else is affected.
+
+### Existing databases
+
+Databases created by earlier revisions have the `documents` table and index but no migration history, so the
+initial migration would fail on the existing table. The migrator handles them on its own, before migrating:
+
+1. Under the advisory lock and in a transaction, it checks whether the initial migration is recorded. If it
+   is, or if there is no `documents` table, it does nothing.
+2. It compares the table with the schema the old startup DDL created: every column with its type,
+   nullability and default, every constraint and every index, including names. The expected description is
+   frozen in [`LegacySchemaAdoption.cs`](tools/DocDrop.DataMigrator/LegacySchemaAdoption.cs). A test checks
+   that the initial migration produces exactly the same description.
+3. Only on an exact match does it create the history table and record the initial migration as applied, then
+   commit. Rows are never read, changed or copied. Later migrations then apply normally.
+4. On any difference it stops with exit code `1`, lists the missing and unexpected items, and changes
+   nothing. Nothing is dropped or recreated. Resolve the difference by hand (for example, a manually added
+   index) and run the migrator again.
+
+The tests run this procedure against a database created with the old DDL and populated with rows, and against
+several drifted variants. It has not been run against a live RDS database.
 
 ## Security
 
@@ -494,10 +655,12 @@ one previous key; leave time for the maximum link lifetime and provider refresh 
   authorizes every request.
 - **Scoped identities.** Each consumer reads only its own outlet: the API task role is limited to
   `/docdrop/{env}/api/*`, and developers to `/docdrop/{env}/apphost/*`. The API execution role can read one
-  SecureString parameter, the connection string, to inject it; the task role cannot read it. The processor
+  SecureString parameter, the connection string, to inject it; the task role cannot read it. The migrator's
+  execution role reads the same parameter; the migrator has no task role at all. The processor
   has no SSM or Secrets Manager permissions. The build role can only push artifacts. Each environment's deploy
   role can be assumed only from that GitHub environment, and it can't read state, SSM parameters or the
-  signing keys.
+  signing keys. It can run only the migrator's task definition family, only in that environment's cluster,
+  pass only that environment's ECS roles, and read only the migrator's log streams.
 - **Lambda configuration and deployment identities are sensitive assets.** The processor's environment
   holds the connection string and, when enabled, the scanner key. Every principal that can read the function
   configuration can read them, including the deploy role, which needs `lambda:GetFunction` and
@@ -522,16 +685,20 @@ Local runs and CI checks validated the following. Nothing has been deployed to A
 | --- | --- |
 | .NET build | `dotnet build DocDrop.slnx -c Release`: no warnings (warnings are errors), including MinimalOpenAPI diagnostics |
 | API contract | The OpenAPI document parses as valid OpenAPI 3.1, and the mapped endpoints match its operations and security requirements. HTTP tests pin member names, media types, status codes and problem bodies. See [`docs/api-contract.md`](docs/api-contract.md#validation). |
-| Unit and integration tests | `dotnet test DocDrop.slnx -c Release --no-build --filter 'TestCategory!=EndToEnd'`: configuration precedence, infrastructure environment selection, ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts, sensitive-value delivery (SecureString outside the outlets, direct Lambda environment, Secrets Manager for signing keys only), IAM scoping and committed credentials |
+| Unit and integration tests | `dotnet test DocDrop.slnx -c Release --no-build --filter 'TestCategory!=EndToEnd'`: configuration precedence, infrastructure environment selection, ownership, upload key scoping, validation by lifecycle, signing-key rotation, processing, SSO-before-SSM ordering, outlet contracts (the migrator's included), sensitive-value delivery (SecureString outside the outlets, direct Lambda environment, Secrets Manager for signing keys only), IAM scoping and committed credentials |
+| PostgreSQL | The `PostgreSQL` category against PostgreSQL 17 in Testcontainers: empty, repeated and concurrent migration, legacy adoption with data, drift refusal, the EF store, and the migrator executable's exit codes. See [Tests](#tests). |
+| Migration tooling | From a clean checkout: `dotnet tool restore`, `dotnet ef migrations has-pending-model-changes` and an idempotent `migrations script`, without a database (also in CI) |
 | Terraform | `terraform fmt -check -recursive` and `terraform validate` for `infra/shared` and `infra/environment` (provider schemas checked, no plan or apply) |
-| Workflows | `actionlint` |
+| Workflows | `actionlint`. The Deploy migration step was also run against a stub AWS CLI for success, a non-zero exit, a task that failed to start, a launch failure and a timeout (which stops the task); only success continues. |
 | Browser flow | `pwsh -NoProfile -File scripts/test-browser.ps1 -NoBuild`: Playwright against Floci S3, SQS and Cognito, Aspire's Lambda emulator and PostgreSQL. See [Browser tests](#browser-tests) for the exercised flow. |
 | SSM provider | [Floci reproduction](docs/floci-ssm.md): with the same path, endpoint and credentials, a mismatched signing region returns an empty result. The unchanged official provider reads the expected value with the explicit signing region. |
-| Packaging | API container image built with `PublishContainer`. With complete configuration it starts and serves `/api/health`; with a missing essential setting it fails at startup. The processor publishes as a `linux-x64` framework-dependent package. |
+| Packaging | API container image built with `PublishContainer`. With complete configuration it starts and serves `/api/health`; with a missing essential setting it fails at startup. The migrator image, built the same way, migrated an empty and a legacy PostgreSQL 17 database, was a no-op on a second run, and exited with `2` without a connection string. The processor publishes as a `linux-x64` framework-dependent package. |
 
 Not validated: provisioning and deployment to AWS, SSM retrieval with a real SSO session, sign-in against a
-real Cognito user pool, the CloudFront VPC origin, ECS injection of the SecureString parameter, Lambda version and
-alias behavior, the migration steps for existing deployments, and the 1Password provider with a real account. The code and configuration for these follow the AWS and provider
+real Cognito user pool, the CloudFront VPC origin, ECS injection of the SecureString parameter, the migrator as
+an ECS task (launch, network path to RDS, IAM conditions, log retrieval), legacy adoption against a live RDS
+database, Lambda version and alias behavior, the upgrade steps for existing deployments, and the 1Password
+provider with a real account. The code and configuration for these follow the AWS and provider
 documentation, but treat them as untested until you apply them in your own account. There are no performance
 claims.
 
@@ -547,7 +714,10 @@ claims.
 - Changing a value across several outlets is not atomic.
 - Rotating the database password or the scanner key needs a Terraform apply and a Deploy. There is no
   automatic rotation for them, and none for the signing keys beyond the operator script.
-- The database schema is created at startup (`Database:ApplySchemaOnStartup`). There are no migrations.
+- Migrations are forward-only in the deployment workflow; there is no automatic schema rollback. Legacy
+  databases are adopted automatically only when they match the old startup schema exactly.
+- The migrator task runs in the public subnets with a public IP, like the API, to reach ECR, CloudWatch Logs
+  and SSM without a NAT gateway or interface endpoints. Its security group accepts no inbound traffic.
 - The API uses a release candidate of MinimalOpenAPI (`1.2.0-rc.2`). Its limitations and the workarounds in
   this repository are listed in [`docs/api-contract.md`](docs/api-contract.md#minimalopenapi-limitations-and-workarounds).
   The authored document is not served over HTTP.

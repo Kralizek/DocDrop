@@ -22,7 +22,6 @@ public class OutletContractTests
         .. Repository.BindableKeys(typeof(StorageOptions), StorageOptions.SectionName),
         .. Repository.BindableKeys(typeof(UploadPolicyOptions), UploadPolicyOptions.SectionName),
         .. Repository.BindableKeys(typeof(CognitoOptions), CognitoOptions.SectionName),
-        .. Repository.BindableKeys(typeof(DatabaseOptions), DatabaseOptions.SectionName),
         .. Repository.BindableKeys(typeof(ShareLinkOptions), ShareLinkOptions.SectionName),
     ];
 
@@ -85,6 +84,37 @@ public class OutletContractTests
             Assert.That(environment, Does.Not.Contain("SecretId"));
             Assert.That(processor, Does.Not.Contain("secretsmanager:"));
             Assert.That(processor, Does.Not.Contain("ssm:"));
+        });
+    }
+
+    [Test]
+    public void Migrator_receives_exactly_the_connection_string_it_reads()
+    {
+        var migrator = Repository.Read("infra", "environment", "migrator.tf");
+        var container = Repository.Block(migrator, "container_definitions = jsonencode([{");
+        var injected = System.Text.RegularExpressions.Regex.Matches(container, """name = "(?<key>[A-Za-z0-9_]+)", value""")
+            .Select(m => m.Groups["key"].Value.Replace("__", ":", StringComparison.Ordinal));
+
+        Assert.Multiple(() =>
+        {
+            // Read by tools/DocDrop.DataMigrator through GetDocumentsConnectionString(); it reads no other setting.
+            Assert.That(injected, Is.EqualTo(new[] { $"ConnectionStrings:{DocDrop.Documents.Persistence.DocumentsDatabase.ConnectionStringName}" }));
+            Assert.That(container, Does.Not.Contain("environment = ["), "no bootstrap variables: the migrator reads no outlet");
+        });
+    }
+
+    [Test]
+    public void AppHost_delivers_the_same_migrator_contract_and_gates_the_consumers_on_it()
+    {
+        var appHost = Repository.Read("tools", "DocDrop.AppHost", "AppHost.cs");
+        var migrator = appHost[appHost.IndexOf("var migrator =", StringComparison.Ordinal)..appHost.IndexOf("var api =", StringComparison.Ordinal)];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(migrator, Does.Contain(".WithReference(database)").And.Contain(".WaitFor(database)"));
+            Assert.That(migrator, Does.Not.Contain("WithEnvironment"), "the database reference is the whole contract");
+            Assert.That(System.Text.RegularExpressions.Regex.Count(appHost, @"\.WaitForCompletion\(migrator\)"), Is.EqualTo(2), "API and processor");
+            Assert.That(appHost, Does.Not.Contain("ApplySchemaOnStartup"));
         });
     }
 

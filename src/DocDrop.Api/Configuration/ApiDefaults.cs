@@ -33,9 +33,5 @@ public static class ApiDefaults
         {
             RequireHttpsMetadata = true,
         },
-        Database = new
-        {
-            ApplySchemaOnStartup = false,
-        },
     };
 }
