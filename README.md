@@ -548,7 +548,7 @@ claims.
 - Rotating the database password or the scanner key needs a Terraform apply and a Deploy. There is no
   automatic rotation for them, and none for the signing keys beyond the operator script.
 - The database schema is created at startup (`Database:ApplySchemaOnStartup`). There are no migrations.
-- The API uses a release candidate of MinimalOpenAPI (`1.2.0-rc.1`). Its limitations and the workarounds in
+- The API uses a release candidate of MinimalOpenAPI (`1.2.0-rc.2`). Its limitations and the workarounds in
   this repository are listed in [`docs/api-contract.md`](docs/api-contract.md#minimalopenapi-limitations-and-workarounds).
   The authored document is not served over HTTP.
 - Local Lambda emulation (`Aspire.Hosting.AWS`) is marked preview.

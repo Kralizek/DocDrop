@@ -117,12 +117,13 @@ The frontend checks only the status codes, so neither change affects it.
 
 ## MinimalOpenAPI limitations and workarounds
 
-Found while migrating to MOA `1.2.0-rc.1`:
+Found while migrating to MOA `1.2.0-rc.1` and still present in `1.2.0-rc.2`, the version in use:
 
 - **`<MinimalOpenApiType>` mappings are ignored in `application/problem+json` responses.** Mapping the
   `ProblemDetails` component to `Microsoft.AspNetCore.Mvc.ProblemDetails` generates a problem result whose
   payload type is the unmapped `...Contracts.ProblemDetails`, which doesn't exist, and the build fails with
-  CS0234. The problem wrapper resolves its schema without the document's type mappings. Workaround: the
+  CS0234. The problem wrapper resolves its schema without the document's type mappings
+  ([MinimalOpenApi#201](https://github.com/Kralizek/MinimalOpenApi/issues/201)). Workaround: the
   `ProblemDetails` and `HttpValidationProblemDetails` components generate their own records, and
   [`RequestContext`](../src/DocDrop.Api/Http/RequestContext.cs) fills them with ASP.NET Core's defaults.
 - **Problem results bypass `IProblemDetailsService`.** They serialize the payload directly, so ASP.NET Core's
