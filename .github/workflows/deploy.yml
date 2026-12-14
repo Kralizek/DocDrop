@@ -66,7 +66,6 @@ jobs:
           MIGRATOR_SECURITY_GROUP: ${{ vars.MIGRATOR_SECURITY_GROUP }}
           MIGRATOR_LOG_GROUP: ${{ vars.MIGRATOR_LOG_GROUP }}
           PROCESSOR_FUNCTION_NAME: ${{ vars.PROCESSOR_FUNCTION_NAME }}
-          PROCESSOR_ALIAS: ${{ vars.PROCESSOR_ALIAS }}
           FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
           CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
           FRONTEND_APPSETTINGS: ${{ vars.FRONTEND_APPSETTINGS }}
@@ -77,7 +76,7 @@ jobs:
           missing=0
           for name in DEPLOY_ROLE_ARN AWS_REGION ARTIFACTS_BUCKET ECR_REPOSITORY_URL MIGRATOR_ECR_REPOSITORY_URL \
                       ECS_CLUSTER ECS_SERVICE API_TASK_DEFINITION_ARN MIGRATOR_TASK_DEFINITION_ARN MIGRATOR_SUBNETS \
-                      MIGRATOR_SECURITY_GROUP MIGRATOR_LOG_GROUP PROCESSOR_FUNCTION_NAME PROCESSOR_ALIAS FRONTEND_BUCKET \
+                      MIGRATOR_SECURITY_GROUP MIGRATOR_LOG_GROUP PROCESSOR_FUNCTION_NAME FRONTEND_BUCKET \
                       CLOUDFRONT_DISTRIBUTION_ID FRONTEND_APPSETTINGS; do
             if [ -z "${!name}" ]; then echo "::error::Variable $name is not set. Has Terraform been applied for this environment?"; missing=1; fi
           done
@@ -218,30 +217,11 @@ jobs:
         env:
           ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
           PROCESSOR_FUNCTION_NAME: ${{ vars.PROCESSOR_FUNCTION_NAME }}
-          PROCESSOR_ALIAS: ${{ vars.PROCESSOR_ALIAS }}
         run: |
-          function="$PROCESSOR_FUNCTION_NAME"
-          staged=$(aws lambda update-function-code --function-name "$function" \
-            --s3-bucket "$ARTIFACTS_BUCKET" --s3-key "processor/$VERSION.zip" \
-            --query '[CodeSha256,RevisionId,ConfigSha256]' --output text)
-          read -r code_hash revision config_hash <<<"$staged"
-          aws lambda wait function-updated-v2 --function-name "$function"
-
-          published=""
-          if [[ -n "$config_hash" && "$config_hash" != None ]]; then
-            published=$(aws lambda list-versions-by-function --function-name "$function" --output json \
-              | jq -r --arg code "$code_hash" --arg config "$config_hash" '
-                  [.Versions[] | select(.Version != "$LATEST" and .CodeSha256 == $code and .ConfigSha256 == $config)
-                    | (.Version | tonumber)] | max // empty')
-          fi
-          if [[ -z "$published" ]]; then
-            published=$(aws lambda publish-version --function-name "$function" \
-              --code-sha256 "$code_hash" --revision-id "$revision" --query Version --output text)
-          fi
-          [[ "$published" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Expected a numbered Lambda version"; exit 1; }
-          aws lambda wait function-active-v2 --function-name "$function" --qualifier "$published"
-          aws lambda update-alias --function-name "$function" --name "$PROCESSOR_ALIAS" --function-version "$published" >/dev/null
-          echo "Alias $PROCESSOR_ALIAS -> version $published"
+          aws lambda update-function-code --function-name "$PROCESSOR_FUNCTION_NAME" \
+            --s3-bucket "$ARTIFACTS_BUCKET" --s3-key "processor/$VERSION.zip" >/dev/null
+          aws lambda wait function-updated-v2 --function-name "$PROCESSOR_FUNCTION_NAME"
+          echo "Deployed processor artifact $VERSION"
 
       # Same bundle for every environment; only appsettings.json is materialized here.
       - name: Deploy frontend

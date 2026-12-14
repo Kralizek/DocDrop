@@ -219,12 +219,12 @@ The first two never change at runtime, so a runtime lookup would add a dependenc
 permission without adding a lifecycle. Delivering them at provisioning time has consequences:
 
 - **Authorized reads.** The value is readable by anyone who can read the Lambda function configuration
-  (`lambda:GetFunction`, `GetFunctionConfiguration`, `ListVersionsByFunction` and the console), the SSM
+  (`lambda:GetFunction`, `GetFunctionConfiguration` and the console), the SSM
   parameter, or Terraform state. Lambda and SSM encrypt it at rest; encryption doesn't stop a principal that
   is allowed to read. The deploy role can obtain it too (see [Security](#security)).
 - **Rotation is a configuration change.** A new value reaches the migrator on its next run, the API when ECS
-  starts new tasks, and the processor when Deploy publishes a new Lambda version. Running tasks and the version behind the `live`
-  alias keep the old value until then. Rotating the database password is
+  starts new tasks, and the processor as Lambda applies the configuration update. Existing API tasks
+  retain the old value until replaced. Rotating the database password is
   `terraform apply -replace=random_password.database`, followed by Deploy with the currently deployed SHA.
   Existing pooled connections survive a password change; new connections from consumers that still hold the
   old value fail until they are redeployed.
@@ -496,19 +496,19 @@ flowchart LR
   - **API**: starts from the Terraform-published task definition, replaces its image, and applies the
     new revision and `API_DESIRED_COUNT`. The provisioned service starts at zero tasks; deploy waits for
     stability and fails if the service rolled back to a different revision.
-  - **Processor**: stages the stored package on `$LATEST` and publishes against the returned code hash
-    and revision. The `live` alias moves to the active numbered version the SQS mapping invokes. Terraform
-    owns the function configuration; CI owns the code and active version. An existing numbered
-    version with matching code and configuration hashes is reused.
+  - **Processor**: updates the unqualified Lambda function with the stored package and waits for the
+    update to succeed. Terraform owns function configuration; CI owns code. SQS invokes the function
+    directly. Roll back code by deploying an earlier artifact SHA; code and configuration are not
+    promoted atomically.
   - **Frontend**: unpacks the bundle and writes `appsettings.json` from the validated public contract. It
     discards precompressed files, retains old fingerprinted framework assets for open pages, and publishes
     mutable assets with `no-cache` (the HTML shell last). It waits for the CloudFront invalidation.
 - **Promote** by running Deploy with another environment and the same SHA.
 - **Redeploy after an infrastructure-only change** by running Deploy with the currently deployed SHA. The
-  migrator finds nothing to apply, ECS picks up the new task definition template, Lambda publishes when its configuration changed (including a
-  new connection string or scanner key), and the frontend gets the new public settings, all from the
-  existing artifacts. The workflow narrows every Lambda response with `--query` or `jq`, so it never prints
-  the function's environment.
+  migrator finds nothing to apply, ECS picks up the new task definition template, and the frontend gets
+  the new public settings, all from the existing artifacts. Lambda configuration changes take effect
+  through Terraform; redeploying its code is not required for configuration alone. The workflow discards
+  the Lambda update response so it never prints the function's environment.
 
 Deployments are serialized per environment (`concurrency: deploy-<environment>`, never cancelled in
 progress), so two migrations or rollouts for the same environment never overlap. GitHub keeps at most one
@@ -573,8 +573,8 @@ A test and a CI step fail when the model has changes that no migration captures.
 ### Backward-compatible evolution
 
 The migrator runs before the new API and processor, but not instead of the old ones: until ECS and the
-Lambda alias have moved, the previous version keeps serving against the new schema. A failed rollout or a
-rollback leaves it running there for good. Every migration must therefore work with the code currently
+Lambda code have been updated, the previous code can keep serving against the new schema. A failed rollout
+or a rollback can leave it running there. Every migration must therefore work with the code currently
 deployed:
 
 - Add nullable columns, or columns with defaults; add tables and indexes. These are safe in one deployment.
@@ -618,7 +618,7 @@ old task definition revision would fail to connect; nothing else is affected.
   cluster, pass only that environment's ECS roles, and read only the migrator's log streams. That doesn't
   keep secrets from it:
   - it reads the processor's configuration, which holds the connection string and, when enabled, the
-    scanner key (`lambda:GetFunction` and `lambda:ListVersionsByFunction` are needed to publish versions);
+    scanner key (`lambda:GetFunctionConfiguration` is needed to wait for code updates);
   - it registers task definitions with any image and command, and runs or deploys them with the execution
     roles that inject the connection string and with the API task role, which reads the signing keys.
     Logs it can read, or any network destination, would carry them out.
@@ -660,7 +660,7 @@ Local runs and CI checks validated the following. Nothing has been deployed to A
 Not validated: provisioning and deployment to AWS, SSM retrieval with a real SSO session, sign-in against a
 real Cognito user pool, the CloudFront VPC origin, ECS injection of the SecureString parameter, a customer
 managed KMS key for the outlet, the migrator as an ECS task (launch, network path to RDS, IAM conditions, log
-retrieval), Lambda version and alias behavior, and the 1Password provider with a real account. The code and configuration for these follow the AWS and provider
+retrieval), Lambda code and configuration updates, and the 1Password provider with a real account. The code and configuration for these follow the AWS and provider
 documentation, but treat them as untested until you apply them in your own account. There are no performance
 claims.
 
@@ -674,8 +674,9 @@ claims.
 - API tasks run in public subnets with public IPs to avoid a NAT gateway. Their security group only accepts
   traffic from the load balancer.
 - Changing a value across several outlets is not atomic.
-- Rotating the database password or the scanner key needs a Terraform apply and a Deploy. There is no
-  automatic rotation for them, and none for the signing keys beyond the operator script.
+- Rotating the database password needs a Terraform apply and a Deploy to replace API tasks; the scanner
+  key reaches the processor through Terraform alone. There is no automatic rotation for them, and none
+  for the signing keys beyond the operator script.
 - Migrations are forward-only in the deployment workflow; there is no automatic schema rollback.
 - The migrator task runs in the public subnets with a public IP, like the API, to reach ECR, CloudWatch Logs
   and SSM without a NAT gateway or interface endpoints. Its security group accepts no inbound traffic.

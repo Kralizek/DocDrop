@@ -1,10 +1,9 @@
 # The processor Lambda function.
 #
 # Terraform owns its configuration (environment variables, role, VPC, event source). CI owns its code:
-# it uploads the package of a commit and publishes a version, then points the "live" alias at it.
-# A published version snapshots code AND configuration, so after a configuration-only change here
-# (including a new database password or scanner key), run the deployment workflow again with the same
-# artifact to publish a version that includes it. Until then, the alias keeps serving the old values.
+# it deploys an immutable package addressed by commit SHA. SQS invokes the unqualified function.
+# Configuration changes take effect through Terraform without publishing or promoting a version.
+# Code and configuration updates are separate operations and are not an atomic rollout.
 
 resource "aws_cloudwatch_log_group" "processor" {
   name              = "/aws/lambda/${local.name}-processor"
@@ -142,20 +141,9 @@ resource "aws_lambda_function" "processor" {
   }
 }
 
-resource "aws_lambda_alias" "processor_live" {
-  name             = "live"
-  function_name    = aws_lambda_function.processor.function_name
-  function_version = "$LATEST" # replaced by the first deployment
-
-  lifecycle {
-    # CI moves the alias to each version it publishes.
-    ignore_changes = [function_version]
-  }
-}
-
 resource "aws_lambda_event_source_mapping" "processor" {
   event_source_arn                   = aws_sqs_queue.uploaded.arn
-  function_name                      = aws_lambda_alias.processor_live.arn
+  function_name                      = aws_lambda_function.processor.arn
   batch_size                         = 10
   maximum_batching_window_in_seconds = 1
   function_response_types            = ["ReportBatchItemFailures"]
