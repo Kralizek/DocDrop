@@ -104,17 +104,9 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   statement {
-    sid = "DeployProcessor"
-    actions = [
-      "lambda:GetFunction",
-      "lambda:GetFunctionConfiguration",
-      "lambda:ListVersionsByFunction",
-      "lambda:UpdateFunctionCode",
-      "lambda:PublishVersion",
-      "lambda:GetAlias",
-      "lambda:UpdateAlias",
-    ]
-    resources = [aws_lambda_function.processor.arn, "${aws_lambda_function.processor.arn}:*"]
+    sid       = "DeployProcessor"
+    actions   = ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode"]
+    resources = [aws_lambda_function.processor.arn]
   }
 
   statement {
@@ -154,7 +146,6 @@ locals {
     MIGRATOR_SECURITY_GROUP      = aws_security_group.migrator.id
     MIGRATOR_LOG_GROUP           = aws_cloudwatch_log_group.migrator.name
     PROCESSOR_FUNCTION_NAME      = aws_lambda_function.processor.function_name
-    PROCESSOR_ALIAS              = aws_lambda_alias.processor_live.name
     FRONTEND_BUCKET              = aws_s3_bucket.frontend.bucket
     CLOUDFRONT_DISTRIBUTION_ID   = aws_cloudfront_distribution.app.id
     APP_URL                      = local.public_origin

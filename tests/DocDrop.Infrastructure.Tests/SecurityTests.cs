@@ -169,6 +169,27 @@ public partial class SecurityTests
     }
 
     [Test]
+    public void Processor_deploy_updates_only_unqualified_function_code()
+    {
+        var processor = Repository.Read("infra", "environment", "processor.tf");
+        var deployment = Repository.Read("infra", "environment", "deployment.tf");
+        var workflow = Repository.Read(".github", "workflows", "deploy.yml");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(processor, Does.Not.Contain("aws_lambda_alias"));
+            Assert.That(processor, Does.Not.Match(@"\bpublish\s*=\s*true"));
+            Assert.That(Repository.Block(processor, "resource \"aws_lambda_event_source_mapping\" \"processor\""),
+                Does.Match(@"function_name\s*=\s*aws_lambda_function\.processor\.arn"));
+            Assert.That(deployment, Does.Contain("actions   = [\"lambda:GetFunctionConfiguration\", \"lambda:UpdateFunctionCode\"]"));
+            Assert.That(deployment, Does.Not.Contain("lambda:PublishVersion").And.Not.Contain("lambda:UpdateAlias").And.Not.Contain("lambda:ListVersionsByFunction"));
+            Assert.That(deployment, Does.Not.Contain("PROCESSOR_ALIAS"));
+            Assert.That(workflow, Does.Not.Contain("PROCESSOR_ALIAS").And.Not.Contain("publish-version").And.Not.Contain("update-alias"));
+            Assert.That(workflow, Does.Contain("aws lambda update-function-code").And.Contain("processor/$VERSION.zip").And.Contain("aws lambda wait function-updated-v2"));
+        });
+    }
+
+    [Test]
     public void The_migrator_has_no_task_role_and_no_route_through_a_nat_gateway()
     {
         var migrator = Repository.Read("infra", "environment", "migrator.tf");
