@@ -211,8 +211,8 @@ jobs:
             --query 'services[0].taskDefinition' --output text)
           [[ "$active" == "$revision" ]] || { echo "::error::ECS stabilized on $active instead of $revision"; exit 1; }
 
-      # Terraform owns the function configuration; CI owns the code. Publishing a version snapshots
-      # both, so redeploying the same artifact after a configuration change publishes a new version.
+      # Terraform owns function configuration; CI deploys the selected immutable code artifact.
+      # SQS invokes the unqualified function, so no version promotion is needed.
       - name: Deploy processor
         env:
           ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
