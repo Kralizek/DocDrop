@@ -64,7 +64,7 @@ jobs:
         timeout-minutes: 10
         run: pwsh -NoProfile -File scripts/test-browser.ps1 -NoBuild
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: browser-test-results
